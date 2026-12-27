@@ -28,7 +28,6 @@ func TestProjectInitTypeProtoWritesProtoProject(t *testing.T) {
 		"--proto-repo", "lhdht/backend/proto",
 		"--proto-module", "buf.build/lhdht/grpc",
 		"--proto-version", "v0.0.1",
-		"--consul-address", "http://127.0.0.1:18500",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -51,8 +50,8 @@ func TestProjectInitTypeProtoWritesProtoProject(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resolved.DescriptorCurrentKey != "lhdht/api-gateway/descriptor/current" {
-		t.Fatalf("descriptor current key = %s", resolved.DescriptorCurrentKey)
+	if resolved.ObjectKey != "lhdht/v0.0.1.pb" {
+		t.Fatalf("descriptor key = %s", resolved.ObjectKey)
 	}
 }
 
@@ -78,7 +77,7 @@ func TestProjectInitRejectsProtoRepoTypeWithProtoHint(t *testing.T) {
 	}
 }
 
-func TestProjectInfoTypeProtoUsesDescriptorCurrentLabels(t *testing.T) {
+func TestProjectInfoTypeProtoUsesVersionedLabels(t *testing.T) {
 	root := t.TempDir()
 	runtime := Runtime{
 		WorkDir:  root,
@@ -94,7 +93,6 @@ func TestProjectInfoTypeProtoUsesDescriptorCurrentLabels(t *testing.T) {
 		"--proto-repo", "lhdht/backend/proto",
 		"--proto-module", "buf.build/lhdht/grpc",
 		"--proto-version", "v0.0.1",
-		"--consul-address", "http://127.0.0.1:18500",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -115,8 +113,8 @@ func TestProjectInfoTypeProtoUsesDescriptorCurrentLabels(t *testing.T) {
 	if strings.Contains(text, legacyLabel) {
 		t.Fatalf("proto project info must not use legacy descriptor label:\n%s", text)
 	}
-	if !strings.Contains(text, "descriptor.current_ref: s3://descriptor/lhdht/current.pb") {
-		t.Fatalf("project info missing current ref:\n%s", text)
+	if strings.Contains(text, "current") {
+		t.Fatalf("project info still has current ref:\n%s", text)
 	}
 }
 
@@ -182,7 +180,8 @@ func TestProjectInfoTypeServiceDoesNotShowDescriptorPublishingFields(t *testing.
 	}
 }
 
-func TestDescriptorPublishTypeProtoUsesDescriptorCurrentLabels(t *testing.T) {
+func TestDescriptorPushTypeProtoUsesVersionedLabels(t *testing.T) {
+	t.Setenv("FIREFLY_S3_BUCKET", "")
 	root := t.TempDir()
 	var out bytes.Buffer
 	runtime := Runtime{
@@ -199,29 +198,31 @@ func TestDescriptorPublishTypeProtoUsesDescriptorCurrentLabels(t *testing.T) {
 		"--proto-repo", "lhdht/backend/proto",
 		"--proto-module", "buf.build/lhdht/grpc",
 		"--proto-version", "v0.0.1",
-		"--consul-address", "http://127.0.0.1:18500",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	out.Reset()
-	err = Execute(context.Background(), runtime, []string{"descriptor", "publish", "--dry-run", "--buf", fakeBuf(t, root)})
+	if err = Execute(t.Context(), runtime, []string{"descriptor", "build", "--buf", fakeBuf(t, root)}); err != nil {
+		t.Fatal(err)
+	}
+	err = Execute(t.Context(), runtime, []string{"descriptor", "push", "--dry-run"})
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	text := out.String()
 	if !strings.Contains(text, "descriptor.versioned_ref: s3://descriptor/lhdht/v0.0.1.pb") {
-		t.Fatalf("publish output missing versioned ref label:\n%s", text)
+		t.Fatalf("push output missing versioned ref label:\n%s", text)
 	}
 	legacyVersionedLabel := "\ndescriptor" + "_ref:"
 	legacyCurrentLabel := "\ncurrent_descriptor" + "_ref:"
 	if strings.Contains(text, legacyVersionedLabel) || strings.Contains(text, legacyCurrentLabel) {
-		t.Fatalf("publish output must not use legacy descriptor labels:\n%s", text)
+		t.Fatalf("push output must not use legacy descriptor labels:\n%s", text)
 	}
-	if !strings.Contains(text, "descriptor.current_ref: s3://descriptor/lhdht/current.pb") {
-		t.Fatalf("publish output missing current ref label:\n%s", text)
+	if strings.Contains(text, "current") {
+		t.Fatalf("push output still has current ref label:\n%s", text)
 	}
 }
 
@@ -233,4 +234,59 @@ func fakeBuf(t *testing.T, root string) string {
 		t.Fatal(err)
 	}
 	return path
+}
+
+func TestDescriptorCurrentRetired(t *testing.T) {
+	for _, args := range [][]string{{"descriptor", "publish"}, {"descriptor", "push", "--current-key", "other"}} {
+		var out bytes.Buffer
+		if err := Execute(t.Context(), Runtime{
+			WorkDir: t.TempDir(),
+			Out:     &out,
+			Err:     &out,
+		}, args); err == nil {
+			t.Fatal("obsolete command accepted", args)
+		}
+	}
+}
+
+// 验证命令行默认值不会覆盖启动文件中的项目身份。
+func TestProjectCommandsUseBootstrapIdentity(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "sample")
+	if err := os.MkdirAll(filepath.Join(root, "conf"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	raw := `{"service":{"name":"orders","namespace":"default"},"app":{"id":"orders-app","version":"v1.0.0","secret":"private-value"}}`
+	if err := os.WriteFile(filepath.Join(root, project.DefaultBootstrapFile), []byte(raw), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	runtime := Runtime{WorkDir: root, CacheDir: t.TempDir(), Out: &out, Err: &out}
+	run := func(wantErr bool, args ...string) string {
+		t.Helper()
+		out.Reset()
+		err := Execute(context.Background(), runtime, append([]string{"project"}, args...))
+		if (err != nil) != wantErr || strings.Contains(out.String(), "private-value") {
+			t.Fatalf("unexpected result for %v, err = %v", args, err)
+		}
+		return out.String()
+	}
+	run(false, "init")
+	info := run(false, "info")
+	for _, line := range []string{"service: orders\n", "app_id: orders-app\n", "namespace: default\n", "version: v1.0.0\n"} {
+		if !strings.Contains(info, line) {
+			t.Fatalf("missing %q in %s", line, info)
+		}
+	}
+	run(false, "check")
+	run(false, "init", "--namespace", "demo", "--overwrite")
+	for _, text := range []string{run(false, "info"), run(true, "check")} {
+		if !strings.Contains(text, "[failed] service.namespace:") || strings.Contains(text, "[failed] app.id:") || strings.Contains(text, "[failed] service.name:") {
+			t.Fatal(text)
+		}
+	}
+	run(false, "init", "--version-path", "app", "--overwrite")
+	if !strings.Contains(run(false, "info"), "version_error:") {
+		t.Fatal("expected invalid version path")
+	}
+	run(true, "check")
 }

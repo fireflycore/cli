@@ -8,6 +8,7 @@ import (
 	"github.com/fireflycore/cli/internal/cli"
 )
 
+// main 初始化命令运行环境并向调用者返回执行结果。
 func main() {
 	// 从当前进程环境构造 CLI 运行时上下文。
 	runtime, err := cli.NewRuntime()

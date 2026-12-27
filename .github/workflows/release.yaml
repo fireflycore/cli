@@ -1,31 +1,69 @@
 name: release
-
 on:
   release:
-    types: [created] # 标识在创建新的 Release 时触发
+    types: [published]
 
 permissions:
-  contents: write
-  packages: write
+  contents: read
 
 jobs:
   build:
-    name: "release"
     runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        goos: [linux, darwin, windows] # 需要打包的系统
-        goarch: [amd64, arm64] # 需要打包的架构
-        exclude: # 排除某些平台和架构
-          - goarch: arm64
-            goos: windows
+    env:
+      GOWORK: "off"
     steps:
       - uses: actions/checkout@v4
-      - uses: wangyoucao577/go-release-action@v1
         with:
-          github_token: ${{ secrets.GITHUB_TOKEN }} # 一个默认的变量，用来实现往 Release 中添加文件
-          goos: ${{ matrix.goos }}
-          goarch: ${{ matrix.goarch }}
-          goversion: "1.27.3"
-          extra_files: LICENSE README.md # 需要包含的额外文件
-          project_path: ./cmd/firefly
+          path: cli
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.3"
+          cache-dependency-path: cli/go.sum
+      - name: Test CLI and check public tags
+        working-directory: cli
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor HEAD origin/main
+          for repo in go-layout protoc-gen-gateway-manifest; do
+            version=$(awk -v repo="$repo" '$1 == repo { print $2 }' release.lock)
+            [[ $version =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            git ls-remote --exit-code --tags "https://github.com/fireflycore/$repo.git" "refs/tags/$version"
+          done
+          go test -mod=readonly -race ./...
+      - name: Build standalone archives only
+        working-directory: cli
+        run: |
+          set -euo pipefail
+          for platform in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64; do
+            bash scripts/package.sh --standalone "$GITHUB_REF_NAME" "${platform%/*}" "${platform#*/}" "$RUNNER_TEMP/public"
+          done
+          cd "$RUNNER_TEMP/public"
+          sha256sum -c *.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: standalone
+          path: ${{ runner.temp }}/public/cli-v*
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: standalone
+          path: dist
+      - name: Upload standalone archives and checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd dist
+          files=("cli-$GITHUB_REF_NAME"-*)
+          [[ ${#files[@]} == 10 ]]
+          sha256sum -c *.sha256
+          gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" "${files[@]}"

@@ -107,7 +107,15 @@ func TestCheckServiceProjectDoesNotRequireDescriptorPublishing(t *testing.T) {
 	}
 
 	results, _, _ := Check(root)
-	for _, name := range []string{"buf.yaml", "descriptor file", "current descriptor file", "descriptor current key", "s3 endpoint", "s3 bucket", "s3 credentials"} {
+	for _, name := range []string{
+		"buf.yaml",
+		"descriptor file",
+		"current descriptor file",
+		"descriptor current key",
+		"s3 endpoint",
+		"s3 bucket",
+		"s3 credentials",
+	} {
 		if status := findStatus(results, name); status != "" {
 			t.Fatalf("%s status = %s, want no service-project check", name, status)
 		}
@@ -122,13 +130,12 @@ func TestProtoConfigResolveUsesProjectTypeProto(t *testing.T) {
 	writeFile(t, root, "go.mod", "module github.com/lhdht/proto\n")
 
 	cfg, err := NewConfig(InitOptions{
-		Root:          root,
-		ProjectType:   ProjectTypeProto,
-		Namespace:     "lhdht",
-		ProtoRepo:     "lhdht/backend/proto",
-		ProtoModule:   "buf.build/lhdht/grpc",
-		ProtoVersion:  "v0.0.2",
-		ConsulAddress: "http://127.0.0.1:18500",
+		Root:         root,
+		ProjectType:  ProjectTypeProto,
+		Namespace:    "lhdht",
+		ProtoRepo:    "lhdht/backend/proto",
+		ProtoModule:  "buf.build/lhdht/grpc",
+		ProtoVersion: "v0.0.2",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -157,40 +164,29 @@ func TestProtoConfigResolveUsesProjectTypeProto(t *testing.T) {
 	if resolved.DescriptorFile != wantFile {
 		t.Fatalf("descriptor file mismatch: %s", resolved.DescriptorFile)
 	}
-	if resolved.CurrentDescriptorFile != filepath.Join(root, "dep", "protobuf", "gen", "lhdht", "current.pb") {
-		t.Fatalf("current descriptor file mismatch: %s", resolved.CurrentDescriptorFile)
-	}
 	if resolved.ObjectKey != "lhdht/v0.0.2.pb" {
 		t.Fatalf("object key mismatch: %s", resolved.ObjectKey)
-	}
-	if resolved.CurrentObjectKey != "lhdht/current.pb" {
-		t.Fatalf("current object key mismatch: %s", resolved.CurrentObjectKey)
-	}
-	if resolved.DescriptorCurrentKey != "lhdht/api-gateway/descriptor/current" {
-		t.Fatalf("descriptor current key mismatch: %s", resolved.DescriptorCurrentKey)
 	}
 	if resolved.VersionedRef != "s3://descriptor/lhdht/v0.0.2.pb" {
 		t.Fatalf("descriptor ref mismatch: %s", resolved.VersionedRef)
 	}
 }
 
-func TestCheckProtoProjectValidatesDescriptorCurrentInputs(t *testing.T) {
+func TestCheckProtoProjectValidatesVersionedDescriptorInputs(t *testing.T) {
 	root := t.TempDir()
 	writeFile(t, root, "go.mod", "module github.com/lhdht/proto\n")
 	writeFile(t, root, "buf.yaml", "version: v2\n")
 	writeFile(t, root, "buf.gen.yaml", "version: v2\n")
 	writeFile(t, root, filepath.Join("dep", "protobuf", "gen", "lhdht", "v0.0.1.pb"), "descriptor")
-	writeFile(t, root, filepath.Join("dep", "protobuf", "gen", "lhdht", "current.pb"), "descriptor")
 
 	cfg, err := NewConfig(InitOptions{
-		Root:          root,
-		ProjectType:   ProjectTypeProto,
-		Namespace:     "lhdht",
-		ProtoRepo:     "lhdht/backend/proto",
-		ProtoModule:   "buf.build/lhdht/grpc",
-		ProtoVersion:  "v0.0.1",
-		S3Endpoint:    "https://minio.example.com",
-		ConsulAddress: "http://127.0.0.1:18500",
+		Root:         root,
+		ProjectType:  ProjectTypeProto,
+		Namespace:    "lhdht",
+		ProtoRepo:    "lhdht/backend/proto",
+		ProtoModule:  "buf.build/lhdht/grpc",
+		ProtoVersion: "v0.0.1",
+		S3Endpoint:   "https://minio.example.com",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -206,8 +202,6 @@ func TestCheckProtoProjectValidatesDescriptorCurrentInputs(t *testing.T) {
 		"buf.yaml",
 		"proto version",
 		"descriptor file",
-		"current descriptor file",
-		"descriptor current key",
 		"s3 endpoint",
 		"s3 bucket",
 	} {
@@ -223,16 +217,14 @@ func TestCheckProtoProjectAcceptsS3EndpointFromEnv(t *testing.T) {
 	writeFile(t, root, "go.mod", "module github.com/lhdht/proto\n")
 	writeFile(t, root, "buf.yaml", "version: v2\n")
 	writeFile(t, root, filepath.Join("dep", "protobuf", "gen", "lhdht", "v0.0.1.pb"), "descriptor")
-	writeFile(t, root, filepath.Join("dep", "protobuf", "gen", "lhdht", "current.pb"), "descriptor")
 
 	cfg, err := NewConfig(InitOptions{
-		Root:          root,
-		ProjectType:   ProjectTypeProto,
-		Namespace:     "lhdht",
-		ProtoRepo:     "lhdht/backend/proto",
-		ProtoModule:   "buf.build/lhdht/grpc",
-		ProtoVersion:  "v0.0.1",
-		ConsulAddress: "http://127.0.0.1:18500",
+		Root:         root,
+		ProjectType:  ProjectTypeProto,
+		Namespace:    "lhdht",
+		ProtoRepo:    "lhdht/backend/proto",
+		ProtoModule:  "buf.build/lhdht/grpc",
+		ProtoVersion: "v0.0.1",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -367,4 +359,107 @@ func findStatus(results []CheckResult, name string) CheckStatus {
 		}
 	}
 	return ""
+}
+
+// 目录名、模块名、应用和服务允许各不相同。
+func TestProjectIdentityFromBootstrap(t *testing.T) {
+	for _, name := range []string{"conf/bootstrap.json", "custom.yaml"} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			raw := `{"service":{"name":"orders","namespace":"demo"},"app":{"id":"orders-app","version":"v1.0.0","secret":"private-value"}}`
+			if name == "custom.yaml" {
+				raw = "service:\n  name: orders\n  namespace: demo\napp:\n  id: orders-app\n  version: v1.0.0\n  secret: private-value\n"
+			}
+			writeFile(t, root, name, raw)
+			opts := InitOptions{
+				Root:          root,
+				BootstrapFile: name,
+			}
+			cfg, err := NewConfig(opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.Service.Name != "orders" || cfg.Service.AppId != "orders-app" || cfg.Service.Namespace != "demo" {
+				t.Fatal(cfg.Service)
+			}
+			path, err := Save(root, cfg, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			data, err := os.ReadFile(path)
+			if err != nil || strings.Contains(string(data), "private-value") {
+				t.Fatal("unexpected project metadata", err)
+			}
+			for _, mismatch := range []bool{false, true} {
+				want := CheckOK
+				if mismatch {
+					opts.AppId, opts.ServiceName, opts.Namespace = "other-app", "other", "elsewhere"
+					cfg, err = NewConfig(opts)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if _, err = Save(root, cfg, true); err != nil {
+						t.Fatal(err)
+					}
+					want = CheckFailed
+				}
+				results, _, _ := Check(root)
+				for _, key := range []string{"app.id", "service.name", "service.namespace"} {
+					if got := findStatus(results, key); got != want {
+						t.Fatalf("%s status %s, want %s", key, got, want)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestProjectIdentityDefaultsAndInvalidInput(t *testing.T) {
+	root := t.TempDir()
+	opts := InitOptions{Root: root}
+	cfg, err := NewConfig(opts)
+	if err != nil || cfg.Service.Name != filepath.Base(root) || cfg.Service.AppId != cfg.Service.Name || cfg.Service.Namespace != DefaultNamespace {
+		t.Fatal("unexpected fallback", err)
+	}
+	for _, raw := range []string{`{"app":{"id":42}}`, `{"service":{"name":""}}`, `{"app":{"secret":"private-value"`} {
+		writeFile(t, root, DefaultBootstrapFile, raw)
+		if _, err = NewConfig(opts); err == nil || strings.Contains(err.Error(), "private-value") {
+			t.Fatal("expected invalid bootstrap without disclosing values", err)
+		}
+	}
+	opts.ProjectType = ProjectTypeProto
+	if _, err = NewConfig(opts); err != nil {
+		t.Fatal("proto project read service bootstrap", err)
+	}
+}
+
+// 验证自定义路径、缺失字段及损坏的配置不会造成身份误报或输出配置值。
+func TestProjectCustomBootstrapChecks(t *testing.T) {
+	root := t.TempDir()
+	opts := InitOptions{Root: root, BootstrapFile: "config/app.yml", VersionPath: "meta.release"}
+	writeFile(t, root, opts.BootstrapFile, "meta:\n  release: v0.1.0\nservice:\n  name: orders\n")
+	cfg, err := NewConfig(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = Save(root, cfg, false); err != nil {
+		t.Fatal(err)
+	}
+	results, _, resolved := Check(root)
+	if resolved == nil || resolved.Version != "v0.1.0" || findStatus(results, "service.name") != CheckOK ||
+		findStatus(results, "service.namespace") != CheckWarn || findStatus(results, "app.id") != CheckWarn {
+		t.Fatal(results)
+	}
+	writeFile(t, root, opts.BootstrapFile, "meta: {release: v0.1.0}\nservice: private-value\n")
+	results, _, _ = Check(root)
+	if findStatus(results, "bootstrap identity") != CheckFailed {
+		t.Fatal("invalid identity accepted")
+	}
+	for _, raw := range []string{"app: [private-value", "null", "[private-value]"} {
+		writeFile(t, root, opts.BootstrapFile, raw)
+		_, err = NewConfig(opts)
+		if err == nil || !strings.Contains(err.Error(), opts.BootstrapFile) || strings.Contains(err.Error(), "private-value") {
+			t.Fatal("expected sanitized error with file name")
+		}
+	}
 }

@@ -3,6 +3,7 @@ package template
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -13,6 +14,8 @@ import (
 	"strings"
 
 	"github.com/fireflycore/cli/internal/fsutil"
+	"github.com/fireflycore/go-control-contract/routing"
+	"gopkg.in/yaml.v3"
 )
 
 const (
@@ -23,6 +26,9 @@ const (
 	// LatestVersion 表示使用模板仓库最新 tag。
 	LatestVersion = "latest"
 )
+
+// moduleRegexp 限定可用于生成 Go 模块的名称。
+var moduleRegexp = regexp.MustCompile(`^[A-Za-z0-9_~.-]+(/[A-Za-z0-9_~.-]+)*$`)
 
 // projectNameRegexp 定义 create 允许的项目目录名格式。
 var projectNameRegexp = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]*$`)
@@ -41,8 +47,8 @@ type CreateOptions struct {
 	TemplateVersion string
 	// Module 是 Go module 名。
 	Module string
-	// AppID 是写入 bootstrap.json 的 app.id。
-	AppID string
+	// AppId 是写入 bootstrap.json 的 app.id。
+	AppId string
 	// Service 是写入 bootstrap.json 的 service.name。
 	Service string
 }
@@ -78,13 +84,27 @@ func Create(ctx context.Context, opts CreateOptions) (*CreateResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	// 复制模板到目标项目目录。
+	// 先在私有目录中验证和改写模板，旧模板或生成失败不会留下半成品。
 	target := filepath.Join(opts.Root, opts.Name)
-	if err = fsutil.CopyDir(templateDir, target); err != nil {
+	tmp, err := os.MkdirTemp(opts.Root, ".firefly-create-*")
+	if err != nil {
 		return nil, err
 	}
-	// 替换模板项目中的服务信息。
-	if err = rewriteGoProject(target, opts, version); err != nil {
+	defer os.RemoveAll(tmp)
+	project := filepath.Join(tmp, opts.Name)
+	if err = fsutil.CopyDir(templateDir, project); err != nil {
+		return nil, err
+	}
+	if err = rewriteGoProject(project, opts, version); err != nil {
+		return nil, err
+	}
+	// 不修改已存在的项目目录或符号链接。
+	if _, err = os.Lstat(target); err == nil {
+		return nil, fmt.Errorf("target already exists: %s", target)
+	} else if !os.IsNotExist(err) {
+		return nil, err
+	}
+	if err = os.Rename(project, target); err != nil {
 		return nil, err
 	}
 	return &CreateResult{
@@ -101,7 +121,7 @@ func normalizeCreateOptions(opts CreateOptions) CreateOptions {
 	// 目录名和标识字段统一去掉首尾空白。
 	opts.Name = strings.TrimSpace(opts.Name)
 	opts.Module = strings.TrimSpace(opts.Module)
-	opts.AppID = strings.TrimSpace(opts.AppID)
+	opts.AppId = strings.TrimSpace(opts.AppId)
 	opts.Service = strings.TrimSpace(opts.Service)
 	// 语言默认 go。
 	opts.Language = strings.ToLower(strings.TrimSpace(opts.Language))
@@ -118,8 +138,8 @@ func normalizeCreateOptions(opts CreateOptions) CreateOptions {
 		opts.Module = opts.Name
 	}
 	// app id 默认等于项目名。
-	if opts.AppID == "" {
-		opts.AppID = opts.Name
+	if opts.AppId == "" {
+		opts.AppId = opts.Name
 	}
 	// service 默认等于项目名。
 	if opts.Service == "" {
@@ -144,6 +164,9 @@ func validateCreateOptions(opts CreateOptions) error {
 	}
 	if !projectNameRegexp.MatchString(opts.Name) {
 		return fmt.Errorf("invalid project name %q", opts.Name)
+	}
+	if !moduleRegexp.MatchString(opts.Module) || strings.Contains(opts.Module, "..") {
+		return fmt.Errorf("invalid Go module %q", opts.Module)
 	}
 	// 当前只支持 Go 模板。
 	if opts.Language != GoLanguage {
@@ -227,30 +250,34 @@ func rewriteGoProject(root string, opts CreateOptions, version string) error {
 		return err
 	}
 	// 执行文本替换，不碰 git 元数据和锁文件。
-	replacements := map[string]string{
-		oldModule:   opts.Module,
-		"go-layout": opts.Name,
-	}
+	// go-layout 同时是模板模块名和默认项目名，按上下文一次替换，长规则在前。
+	replacements := strings.NewReplacer(
+		oldModule+"/", opts.Module+"/",
+		`<package value="`+oldModule+`"`, `<package value="`+opts.Module+`"`,
+		"go-layout", opts.Name,
+	)
 	skip := map[string]bool{
-		".git":       true,
-		".github":    true,
-		"go.sum":     true,
-		"LICENSE":    true,
-		"project.md": true,
+		".git":              true,
+		"go.mod":            true,
+		"rename_project.sh": true,
+		".github":           true,
+		"go.sum":            true,
+		"LICENSE":           true,
+		"project.md":        true,
 	}
 	if err = fsutil.ReplaceInTextFiles(root, replacements, skip); err != nil {
 		return err
 	}
 	// 写入 bootstrap.json 中的服务身份。
 	bootstrapPath := filepath.Join(root, "conf", "bootstrap.json")
-	if _, err = os.Stat(bootstrapPath); err == nil {
-		err = fsutil.UpdateJSONFile(bootstrapPath, func(raw map[string]any) {
-			fsutil.SetNestedString(raw, []string{"app", "id"}, opts.AppID)
-			fsutil.SetNestedString(raw, []string{"service", "name"}, opts.Service)
-		})
-		if err != nil {
-			return err
-		}
+	if err = fsutil.UpdateJSONFile(bootstrapPath, func(raw map[string]any) {
+		fsutil.SetNestedString(raw, []string{"app", "id"}, opts.AppId)
+		fsutil.SetNestedString(raw, []string{"service", "name"}, opts.Service)
+	}); err != nil {
+		return err
+	}
+	if err = checkCapabilityTemplate(root); err != nil {
+		return err
 	}
 	// 用项目专属 README 覆盖模板 README。
 	return writeReadme(root, opts, version)
@@ -273,10 +300,11 @@ func writeReadme(root string, opts CreateOptions, version string) error {
 ## 初始化运行
 
 %s
-go mod tidy
-buf generate
-go run main.go
+make build
+make test
 %s
+
+启动前配置服务依赖与验签公钥。发布时使用 --capability conf/bootstrap.json=dep/protobuf/gen/capability.json。将发布清单中本服务的 capability_digest 独立下发到 conf/bootstrap.json 的 sidecar_agent.capability_digest，再执行 make run。
 `, opts.Name, opts.Language, version, opts.Module, "```bash", "```")
 	return os.WriteFile(filepath.Join(root, "README.md"), []byte(content), 0644)
 }
@@ -330,4 +358,82 @@ func parseVersion(version string) [3]int {
 		result[index] = value
 	}
 	return result
+}
+
+// checkCapabilityTemplate 验证模板的发布配置与聚合策略，不改写插件参数。
+func checkCapabilityTemplate(root string) error {
+	var cfg struct {
+		// 只读取服务绑定所需的应用字段。
+		App struct {
+			// 服务所属的应用标识。
+			Id string `json:"id"`
+		} `json:"app"`
+		// 用于生成内部域名和逻辑端口的服务身份。
+		Service routing.ServiceIdentity `json:"service"`
+		// 本机代理的部署配置。
+		Sidecar struct {
+			// 模板只预留摘要，具体值由部署方下发。
+			Digest *string `json:"capability_digest"`
+		} `json:"sidecar_agent"`
+	}
+	config, err := os.ReadFile(filepath.Join(root, "conf", "bootstrap.json"))
+	if err != nil {
+		return err
+	}
+	if err = json.Unmarshal(config, &cfg); err != nil {
+		return err
+	}
+	if cfg.Sidecar.Digest == nil || *cfg.Sidecar.Digest != "" {
+		return fmt.Errorf("template requires empty sidecar_agent.capability_digest")
+	}
+	if !cfg.Service.Binding(cfg.App.Id, "grpc").Valid() {
+		return fmt.Errorf("invalid service configuration in bootstrap.json")
+	}
+	data, err := os.ReadFile(filepath.Join(root, "buf.gen.yaml"))
+	if err != nil {
+		return err
+	}
+	var doc struct {
+		// 各生成插件的配置，仅检查能力生成器。
+		Plugins []struct {
+			// 本地插件的可执行文件名。
+			Local string `yaml:"local"`
+			// 能力生成器需要聚合全部输入。
+			Strategy string `yaml:"strategy"`
+			// Buf 支持单个参数和参数列表两种写法。
+			Options yaml.Node `yaml:"opt"`
+		} `yaml:"plugins"`
+	}
+	if err = yaml.Unmarshal(data, &doc); err != nil {
+		return err
+	}
+	count := 0
+	for _, plugin := range doc.Plugins {
+		if plugin.Local != "protoc-gen-gateway-manifest" {
+			continue
+		}
+		count++
+		if plugin.Strategy != "all" {
+			return fmt.Errorf("capability generator requires strategy: all")
+		}
+		var options []string
+		if plugin.Options.Kind == yaml.ScalarNode {
+			options = []string{plugin.Options.Value}
+		} else if plugin.Options.Kind != 0 {
+			if err = plugin.Options.Decode(&options); err != nil {
+				return err
+			}
+		}
+		for _, opt := range strings.Split(strings.Join(options, ","), ",") {
+			key, _, _ := strings.Cut(opt, "=")
+			switch strings.TrimSpace(key) {
+			case "app_id", "service_name", "protocol", "dns", "logical_port":
+				return fmt.Errorf("remove deployment option %q from capability generator", key)
+			}
+		}
+	}
+	if count != 1 {
+		return fmt.Errorf("template requires exactly one capability generator")
+	}
+	return nil
 }

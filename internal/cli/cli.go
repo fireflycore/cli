@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"sort"
 	"strings"
 
@@ -16,12 +17,26 @@ import (
 	"github.com/spf13/cobra"
 )
 
-const (
-	// AppName 是 CLI 在缓存目录中的名字。
-	AppName = "firefly"
+// AppName 是 CLI 在缓存目录中的名字。
+const AppName = "firefly"
+
+var (
 	// Version 是当前 CLI 版本。
-	Version = "v0.1.4"
+	Version = ""
+	// TemplateVersion 在打包时固定为经过验证的模板标签。
+	TemplateVersion = template.LatestVersion
 )
+
+// buildVersion 优先使用打包版本，go install 则使用模块版本。
+func buildVersion() string {
+	if Version != "" {
+		return Version
+	}
+	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" && info.Main.Version != "(devel)" {
+		return info.Main.Version
+	}
+	return "control-plane-dev"
+}
 
 // Runtime 保存命令执行时需要的外部上下文。
 type Runtime struct {
@@ -44,17 +59,11 @@ func NewRuntime() (Runtime, error) {
 	if err != nil {
 		return Runtime{}, err
 	}
-	// 获取用户缓存目录。
-	cacheRoot, err := os.UserCacheDir()
-	if err != nil {
-		return Runtime{}, err
-	}
 	return Runtime{
-		WorkDir:  workDir,
-		CacheDir: filepath.Join(cacheRoot, AppName),
-		In:       os.Stdin,
-		Out:      os.Stdout,
-		Err:      os.Stderr,
+		WorkDir: workDir,
+		In:      os.Stdin,
+		Out:     os.Stdout,
+		Err:     os.Stderr,
 	}, nil
 }
 
@@ -64,16 +73,17 @@ func NewCommand(runtime Runtime) *cobra.Command {
 	root := &cobra.Command{
 		Use:     "firefly",
 		Short:   "Firefly Go microservice engineering helper.",
-		Version: Version,
+		Version: buildVersion(),
 	}
 	// 显式设置输入输出，便于测试和组合。
 	root.SetIn(runtime.In)
 	root.SetOut(runtime.Out)
 	root.SetErr(runtime.Err)
-	// 挂载当前规划保留的三个能力。
-	root.AddCommand(newCreateCommand(runtime))
-	root.AddCommand(newProjectCommand(runtime))
-	root.AddCommand(newDescriptorCommand(runtime))
+	// 挂载项目、制品和发布命令。
+	root.AddCommand(NewCreateCommand(runtime))
+	root.AddCommand(NewProjectCommand(runtime))
+	root.AddCommand(NewDescriptorCommand(runtime))
+	root.AddCommand(NewReleaseCommand(runtime))
 	return root
 }
 
@@ -98,20 +108,20 @@ type createFlags struct {
 	templateVersion string
 	// module 是 Go module 名。
 	module string
-	// appID 是 Firefly app id。
-	appID string
+	// appId 是 Firefly app id。
+	appId string
 	// service 是服务名。
 	service string
 	// nonInteractive 控制是否禁止交互式询问。
 	nonInteractive bool
 }
 
-// newCreateCommand 创建 create 命令。
-func newCreateCommand(runtime Runtime) *cobra.Command {
+// NewCreateCommand 创建 create 命令。
+func NewCreateCommand(runtime Runtime) *cobra.Command {
 	// flags 保存本命令生命周期内的参数。
 	flags := createFlags{
 		language:        template.GoLanguage,
-		templateVersion: template.LatestVersion,
+		templateVersion: TemplateVersion,
 	}
 	cmd := &cobra.Command{
 		Use:   "create [name]",
@@ -134,6 +144,13 @@ func newCreateCommand(runtime Runtime) *cobra.Command {
 			if flags.name == "" {
 				return fmt.Errorf("project name is required")
 			}
+			if runtime.CacheDir == "" {
+				root, err := os.UserCacheDir()
+				if err != nil {
+					return err
+				}
+				runtime.CacheDir = filepath.Join(root, AppName)
+			}
 			// 调用模板创建服务项目。
 			result, err := template.Create(cmd.Context(), template.CreateOptions{
 				Root:            runtime.WorkDir,
@@ -142,7 +159,7 @@ func newCreateCommand(runtime Runtime) *cobra.Command {
 				Language:        flags.language,
 				TemplateVersion: flags.templateVersion,
 				Module:          flags.module,
-				AppID:           flags.appID,
+				AppId:           flags.appId,
 				Service:         flags.service,
 			})
 			if err != nil {
@@ -158,29 +175,29 @@ func newCreateCommand(runtime Runtime) *cobra.Command {
 	// 声明 create 参数。
 	cmd.Flags().StringVar(&flags.name, "name", "", "project directory name")
 	cmd.Flags().StringVar(&flags.language, "language", template.GoLanguage, "development language")
-	cmd.Flags().StringVar(&flags.templateVersion, "template-version", template.LatestVersion, "template version, defaults to latest")
+	cmd.Flags().StringVar(&flags.templateVersion, "template-version", TemplateVersion, "template tag or latest")
 	cmd.Flags().StringVar(&flags.module, "module", "", "Go module name")
-	cmd.Flags().StringVar(&flags.appID, "app-id", "", "Firefly app id")
+	cmd.Flags().StringVar(&flags.appId, "app-id", "", "Firefly app id")
 	cmd.Flags().StringVar(&flags.service, "service", "", "service name")
 	cmd.Flags().BoolVar(&flags.nonInteractive, "non-interactive", false, "disable interactive prompts")
 	return cmd
 }
 
-// newProjectCommand 创建 project 命令组。
-func newProjectCommand(runtime Runtime) *cobra.Command {
+// NewProjectCommand 创建 project 命令组。
+func NewProjectCommand(runtime Runtime) *cobra.Command {
 	// project 是本地项目元信息命令组。
 	cmd := &cobra.Command{
 		Use:   "project",
 		Short: "Manage Firefly project metadata",
 	}
-	cmd.AddCommand(newProjectInitCommand(runtime))
-	cmd.AddCommand(newProjectInfoCommand(runtime))
-	cmd.AddCommand(newProjectCheckCommand(runtime))
+	cmd.AddCommand(NewProjectInitCommand(runtime))
+	cmd.AddCommand(NewProjectInfoCommand(runtime))
+	cmd.AddCommand(NewProjectCheckCommand(runtime))
 	return cmd
 }
 
-// newProjectInitCommand 创建 project init 命令。
-func newProjectInitCommand(runtime Runtime) *cobra.Command {
+// NewProjectInitCommand 创建 project init 命令。
+func NewProjectInitCommand(runtime Runtime) *cobra.Command {
 	// opts 直接复用 project 包的初始化参数。
 	opts := project.InitOptions{}
 	cmd := &cobra.Command{
@@ -202,9 +219,9 @@ func newProjectInitCommand(runtime Runtime) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&opts.ProjectType, "type", project.ProjectTypeService, "project type: service or proto")
-	cmd.Flags().StringVar(&opts.ServiceName, "service", "", "service name, defaults to current directory name")
-	cmd.Flags().StringVar(&opts.AppID, "app-id", "", "Firefly app id, defaults to service name")
-	cmd.Flags().StringVar(&opts.Namespace, "namespace", project.DefaultNamespace, "namespace")
+	cmd.Flags().StringVar(&opts.ServiceName, "service", "", "service name, defaults to bootstrap service.name or directory name")
+	cmd.Flags().StringVar(&opts.AppId, "app-id", "", "Firefly app id, defaults to bootstrap app.id or service name")
+	cmd.Flags().StringVar(&opts.Namespace, "namespace", "", "namespace, defaults to bootstrap service.namespace for services, otherwise "+project.DefaultNamespace)
 	cmd.Flags().StringVar(&opts.Language, "language", project.DefaultLanguage, "project language")
 	cmd.Flags().StringVar(&opts.Module, "module", "", "Go module name, defaults to go.mod")
 	cmd.Flags().StringVar(&opts.ProtoNamespace, "proto-namespace", "", "proto project namespace, defaults to --namespace")
@@ -216,12 +233,8 @@ func newProjectInitCommand(runtime Runtime) *cobra.Command {
 	cmd.Flags().StringVar(&opts.VersionPath, "version-path", project.DefaultBootstrapVersionPath, "version field path in bootstrap config")
 	cmd.Flags().StringVar(&opts.DescriptorDir, "descriptor-dir", project.DefaultDescriptorDir, "descriptor output directory")
 	cmd.Flags().StringVar(&opts.FileTemplate, "file-template", "", "descriptor file name template")
-	cmd.Flags().StringVar(&opts.CurrentFileTemplate, "current-file-template", "", "current descriptor file name template")
 	cmd.Flags().StringVar(&opts.ObjectKeyTemplate, "object-key-template", "", "S3 object key template")
-	cmd.Flags().StringVar(&opts.CurrentObjectKeyTemplate, "current-object-key-template", "", "current S3 object key template")
 	cmd.Flags().StringVar(&opts.ContentType, "content-type", project.DefaultDescriptorContentType, "descriptor content type")
-	cmd.Flags().StringVar(&opts.ConsulAddress, "consul-address", "", "Consul HTTP API address")
-	cmd.Flags().StringVar(&opts.DescriptorCurrentKey, "descriptor-current-key", "", "descriptor current Consul KV key")
 	cmd.Flags().StringVar(&opts.S3Profile, "s3-profile", "", "AWS shared config profile")
 	cmd.Flags().StringVar(&opts.S3Region, "s3-region", project.DefaultS3Region, "S3 region")
 	cmd.Flags().StringVar(&opts.S3Endpoint, "s3-endpoint", "", "S3-compatible endpoint")
@@ -231,8 +244,8 @@ func newProjectInitCommand(runtime Runtime) *cobra.Command {
 	return cmd
 }
 
-// newProjectInfoCommand 创建 project info 命令。
-func newProjectInfoCommand(runtime Runtime) *cobra.Command {
+// NewProjectInfoCommand 创建 project info 命令。
+func NewProjectInfoCommand(runtime Runtime) *cobra.Command {
 	return &cobra.Command{
 		Use:   "info",
 		Short: "Show Firefly project metadata",
@@ -259,7 +272,7 @@ func newProjectInfoCommand(runtime Runtime) *cobra.Command {
 				fmt.Fprintf(out, "proto.source: %s\n", cfg.Proto.Source)
 			} else {
 				fmt.Fprintf(out, "service: %s\n", cfg.Service.Name)
-				fmt.Fprintf(out, "app_id: %s\n", cfg.Service.AppID)
+				fmt.Fprintf(out, "app_id: %s\n", cfg.Service.AppId)
 				fmt.Fprintf(out, "namespace: %s\n", cfg.Service.Namespace)
 				fmt.Fprintf(out, "language: %s\n", cfg.Service.Language)
 				fmt.Fprintf(out, "module: %s\n", cfg.Service.Module)
@@ -268,18 +281,17 @@ func newProjectInfoCommand(runtime Runtime) *cobra.Command {
 				fmt.Fprintf(out, "version_error: %s\n", resolveErr)
 			} else {
 				fmt.Fprintf(out, "version: %s\n", resolved.Version)
+				for _, result := range resolved.IdentityChecks {
+					if result.Status != project.CheckOK {
+						fmt.Fprintf(out, "[%s] %s: %s\n", result.Status, result.Name, result.Message)
+					}
+				}
 				if cfg.IsProtoProject() {
 					fmt.Fprintf(out, "descriptor.file: %s\n", resolved.DescriptorFile)
 					fmt.Fprintf(out, "descriptor.object_key: %s\n", resolved.ObjectKey)
 					if resolved.VersionedRef != "" {
 						fmt.Fprintf(out, "descriptor.versioned_ref: %s\n", resolved.VersionedRef)
 					}
-					fmt.Fprintf(out, "descriptor.current_file: %s\n", resolved.CurrentDescriptorFile)
-					fmt.Fprintf(out, "descriptor.current_object_key: %s\n", resolved.CurrentObjectKey)
-					if resolved.CurrentRef != "" {
-						fmt.Fprintf(out, "descriptor.current_ref: %s\n", resolved.CurrentRef)
-					}
-					fmt.Fprintf(out, "descriptor.current_key: %s\n", resolved.DescriptorCurrentKey)
 				}
 			}
 			writeDependencies(out, project.ReadFireflyModules(runtime.WorkDir))
@@ -288,8 +300,8 @@ func newProjectInfoCommand(runtime Runtime) *cobra.Command {
 	}
 }
 
-// newProjectCheckCommand 创建 project check 命令。
-func newProjectCheckCommand(runtime Runtime) *cobra.Command {
+// NewProjectCheckCommand 创建 project check 命令。
+func NewProjectCheckCommand(runtime Runtime) *cobra.Command {
 	return &cobra.Command{
 		Use:   "check",
 		Short: "Run local Firefly project checks",
@@ -311,23 +323,25 @@ func newProjectCheckCommand(runtime Runtime) *cobra.Command {
 	}
 }
 
-// newDescriptorCommand 创建 descriptor 命令组。
-func newDescriptorCommand(runtime Runtime) *cobra.Command {
+// NewDescriptorCommand 创建 descriptor 命令组。
+func NewDescriptorCommand(runtime Runtime) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "descriptor",
-		Short: "Publish Firefly gateway descriptors",
+		Short: "Build and upload versioned gateway descriptors",
+		Args:  cobra.NoArgs,
+		RunE:  func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
 	}
-	cmd.AddCommand(newDescriptorBuildCommand(runtime))
-	cmd.AddCommand(newDescriptorPushCommand(runtime))
-	cmd.AddCommand(newDescriptorPublishCommand(runtime))
+	cmd.AddCommand(NewDescriptorBuildCommand(runtime))
+	cmd.AddCommand(NewDescriptorPushCommand(runtime))
 	return cmd
 }
 
-// newDescriptorBuildCommand 创建 descriptor build 命令。
-func newDescriptorBuildCommand(runtime Runtime) *cobra.Command {
+// NewDescriptorBuildCommand 创建 descriptor build 命令。
+func NewDescriptorBuildCommand(runtime Runtime) *cobra.Command {
 	opts := descriptor.BuildOptions{}
 	cmd := &cobra.Command{
 		Use:   "build",
+		Args:  cobra.NoArgs,
 		Short: "Build a proto project descriptor with Buf",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			opts.Root = runtime.WorkDir
@@ -340,7 +354,6 @@ func newDescriptorBuildCommand(runtime Runtime) *cobra.Command {
 			fmt.Fprintf(out, "version: %s\n", result.Version)
 			fmt.Fprintf(out, "source: %s\n", result.Source)
 			fmt.Fprintf(out, "file: %s\n", result.File)
-			fmt.Fprintf(out, "current_file: %s\n", result.CurrentFile)
 			fmt.Fprintf(out, "size: %d\n", result.Size)
 			fmt.Fprintf(out, "sha256: %s\n", result.SHA256)
 			fmt.Fprintln(out, "built: true")
@@ -354,11 +367,12 @@ func newDescriptorBuildCommand(runtime Runtime) *cobra.Command {
 	return cmd
 }
 
-// newDescriptorPushCommand 创建 descriptor push 命令。
-func newDescriptorPushCommand(runtime Runtime) *cobra.Command {
+// NewDescriptorPushCommand 创建 descriptor push 命令。
+func NewDescriptorPushCommand(runtime Runtime) *cobra.Command {
 	opts := descriptor.PushOptions{}
 	cmd := &cobra.Command{
 		Use:   "push",
+		Args:  cobra.NoArgs,
 		Short: "Push an existing descriptor file to S3-compatible storage",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			opts.Root = runtime.WorkDir
@@ -377,67 +391,24 @@ func newDescriptorPushCommand(runtime Runtime) *cobra.Command {
 	return cmd
 }
 
-// newDescriptorPublishCommand 创建 descriptor publish 命令。
-func newDescriptorPublishCommand(runtime Runtime) *cobra.Command {
-	opts := descriptor.PublishOptions{}
-	cmd := &cobra.Command{
-		Use:   "publish",
-		Short: "Build, push, and publish a proto project descriptor current key",
-		RunE: func(cmd *cobra.Command, args []string) error {
-			opts.Root = runtime.WorkDir
-			result, err := descriptor.Publish(cmd.Context(), opts)
-			if err != nil {
-				return err
-			}
-			out := cmd.OutOrStdout()
-			if result.Build != nil {
-				fmt.Fprintln(out, "built: true")
-			}
-			writePushResult(out, result.Push)
-			fmt.Fprintf(out, "descriptor.current_key: %s\n", result.CurrentKey)
-			if result.ConsulAddress != "" {
-				fmt.Fprintf(out, "consul.address: %s\n", result.ConsulAddress)
-			}
-			if result.DryRun {
-				fmt.Fprintln(out, "dry_run: true")
-			} else if !opts.SkipConsul {
-				fmt.Fprintln(out, "published: true")
-			}
-			return nil
-		},
-	}
-	addPushFlags(cmd, &opts.PushOptions)
-	cmd.Flags().StringVar(&opts.Source, "source", "", "Buf build source, defaults to proto.source")
-	cmd.Flags().StringVar(&opts.Out, "out", "", "versioned descriptor output file")
-	cmd.Flags().StringVar(&opts.Buf, "buf", "buf", "Buf CLI path")
-	cmd.Flags().BoolVar(&opts.SkipBuild, "skip-build", false, "use existing local descriptor file")
-	cmd.Flags().BoolVar(&opts.SkipConsul, "skip-consul", false, "skip Consul descriptor current KV update")
-	cmd.Flags().StringVar(&opts.ConsulAddress, "consul-address", "", "Consul HTTP API address")
-	cmd.Flags().StringVar(&opts.SourceRevision, "source-revision", "", "descriptor source revision")
-	return cmd
-}
-
+// addPushFlags 集中注册描述文件上传参数。
 func addPushFlags(cmd *cobra.Command, opts *descriptor.PushOptions) {
 	cmd.Flags().StringVar(&opts.Version, "version", "", "descriptor version, defaults to project config")
 	cmd.Flags().StringVar(&opts.File, "file", "", "descriptor file path, defaults to project config and version")
-	cmd.Flags().StringVar(&opts.CurrentFile, "current-file", "", "current descriptor file path")
 	cmd.Flags().StringVar(&opts.Bucket, "bucket", "", "S3 bucket, defaults to project config or FIREFLY_S3_BUCKET")
 	cmd.Flags().StringVar(&opts.Key, "key", "", "S3 object key, defaults to project config")
-	cmd.Flags().StringVar(&opts.CurrentKey, "current-key", "", "current S3 object key")
 	cmd.Flags().StringVar(&opts.Endpoint, "endpoint", "", "S3-compatible endpoint, defaults to project config or FIREFLY_S3_ENDPOINT")
 	cmd.Flags().StringVar(&opts.Region, "region", "", "S3 region, defaults to AWS_REGION or project config")
 	cmd.Flags().StringVar(&opts.Profile, "profile", "", "AWS shared config profile")
 	cmd.Flags().BoolVar(&opts.ForcePathStyle, "force-path-style", false, "use S3 path-style addressing")
 	cmd.Flags().StringVar(&opts.ContentType, "content-type", "", "descriptor content type")
-	cmd.Flags().StringVar(&opts.VersionedRef, "ref", "", "versioned descriptor ref to publish")
-	cmd.Flags().StringVar(&opts.CurrentRef, "current-ref", "", "current descriptor ref to publish")
-	cmd.Flags().StringVar(&opts.AccessKeyID, "access-key-id", "", "S3 access key id")
+	cmd.Flags().StringVar(&opts.AccessKeyId, "access-key-id", "", "S3 access key id")
 	cmd.Flags().StringVar(&opts.SecretAccessKey, "secret-access-key", "", "S3 secret access key")
 	cmd.Flags().StringVar(&opts.SessionToken, "session-token", "", "STS temporary credential session token")
-	cmd.Flags().BoolVar(&opts.SkipCurrentObject, "skip-current-object", false, "do not upload current descriptor object")
 	cmd.Flags().BoolVar(&opts.DryRun, "dry-run", false, "resolve and hash the descriptor without writing remote state")
 }
 
+// writePushResult 打印审核和后续发布所需的对象信息。
 func writePushResult(out io.Writer, result *descriptor.PushResult) {
 	if result.DryRun {
 		fmt.Fprintln(out, "dry_run: true")
@@ -452,21 +423,12 @@ func writePushResult(out io.Writer, result *descriptor.PushResult) {
 		fmt.Fprintf(out, "version: %s\n", result.Version)
 	}
 	fmt.Fprintf(out, "file: %s\n", result.File)
-	if result.CurrentFile != "" && result.CurrentFile != result.File {
-		fmt.Fprintf(out, "current_file: %s\n", result.CurrentFile)
-	}
 	fmt.Fprintf(out, "size: %d\n", result.Size)
 	fmt.Fprintf(out, "sha256: %s\n", result.SHA256)
 	fmt.Fprintf(out, "bucket: %s\n", result.Bucket)
 	fmt.Fprintf(out, "key: %s\n", result.Key)
-	if result.CurrentKey != "" {
-		fmt.Fprintf(out, "current_key: %s\n", result.CurrentKey)
-	}
 	if result.VersionedRef != "" {
 		fmt.Fprintf(out, "descriptor.versioned_ref: %s\n", result.VersionedRef)
-	}
-	if result.CurrentRef != "" {
-		fmt.Fprintf(out, "descriptor.current_ref: %s\n", result.CurrentRef)
 	}
 }
 

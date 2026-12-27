@@ -44,22 +44,16 @@ const (
 	DefaultDescriptorFileTemplate = "${version}.pb"
 	// DefaultProtoDescriptorFileTemplate 是 proto 项目本地版本化 descriptor 文件名模板。
 	DefaultProtoDescriptorFileTemplate = "${namespace}/${version}.pb"
-	// DefaultProtoCurrentFileTemplate 是 proto 项目本地 current descriptor 文件名模板。
-	DefaultProtoCurrentFileTemplate = "${namespace}/current.pb"
 	// DefaultObjectKeyTemplate 是 S3 对象 key 模板。
 	DefaultObjectKeyTemplate = "${service}/${version}.pb"
 	// DefaultProtoObjectKeyTemplate 是 proto 项目版本化 S3 对象 key 模板。
 	DefaultProtoObjectKeyTemplate = "${namespace}/${version}.pb"
-	// DefaultProtoCurrentObjectKeyTemplate 是 proto 项目 current S3 对象 key 模板。
-	DefaultProtoCurrentObjectKeyTemplate = "${namespace}/current.pb"
 	// DefaultDescriptorContentType 是 descriptor 上传时的默认 content type。
 	DefaultDescriptorContentType = "application/octet-stream"
 	// DefaultS3Region 是 S3 SDK 需要的默认 region。
 	DefaultS3Region = "us-east-1"
 	// DefaultS3Bucket 是 descriptor 主线使用的默认 bucket。
 	DefaultS3Bucket = "descriptor"
-	// DefaultDescriptorCurrentKeyTemplate 是 api-gateway watch 的 descriptor current key 模板。
-	DefaultDescriptorCurrentKeyTemplate = "${namespace}/api-gateway/descriptor/current"
 )
 
 // Config 对应 .firefly/project.yaml 的完整结构。
@@ -76,8 +70,6 @@ type Config struct {
 	Bootstrap BootstrapConfig `yaml:"bootstrap,omitempty" json:"bootstrap,omitempty"`
 	// Descriptor 保存 proto 项目的 descriptor 本地和远端路径规则。
 	Descriptor DescriptorConfig `yaml:"descriptor,omitempty" json:"descriptor,omitempty"`
-	// Consul 保存 Consul KV 发布配置。
-	Consul ConsulConfig `yaml:"consul,omitempty" json:"consul,omitempty"`
 	// S3 保存 proto 项目的 S3 兼容对象存储配置。
 	S3 S3Config `yaml:"s3,omitempty" json:"s3,omitempty"`
 }
@@ -92,8 +84,8 @@ type ProjectConfig struct {
 type ServiceConfig struct {
 	// Name 是服务名。
 	Name string `yaml:"name" json:"name"`
-	// AppID 是 Firefly app id。
-	AppID string `yaml:"app_id" json:"app_id"`
+	// AppId 是 Firefly app id。
+	AppId string `yaml:"app_id" json:"app_id"`
 	// Namespace 是服务命名空间。
 	Namespace string `yaml:"namespace" json:"namespace"`
 	// Language 是项目语言。
@@ -102,7 +94,7 @@ type ServiceConfig struct {
 	Module string `yaml:"module" json:"module"`
 }
 
-// IsZero lets yaml omit service for proto projects.
+// IsZero 允许序列化协议项目时省略服务配置。
 func (cfg ServiceConfig) IsZero() bool {
 	return cfg == ServiceConfig{}
 }
@@ -129,7 +121,7 @@ type BootstrapConfig struct {
 	VersionPath string `yaml:"version_path" json:"version_path"`
 }
 
-// IsZero lets yaml omit bootstrap for proto projects.
+// IsZero 允许序列化协议项目时省略启动配置。
 func (cfg BootstrapConfig) IsZero() bool {
 	return cfg == BootstrapConfig{}
 }
@@ -140,27 +132,15 @@ type DescriptorConfig struct {
 	Dir string `yaml:"dir" json:"dir"`
 	// FileTemplate 是本地 descriptor 文件名模板。
 	FileTemplate string `yaml:"file_template" json:"file_template"`
-	// CurrentFileTemplate 是本地 current descriptor 文件名模板。
-	CurrentFileTemplate string `yaml:"current_file_template,omitempty" json:"current_file_template,omitempty"`
 	// ObjectKeyTemplate 是 S3 object key 模板。
 	ObjectKeyTemplate string `yaml:"object_key_template" json:"object_key_template"`
-	// CurrentObjectKeyTemplate 是 S3 current object key 模板。
-	CurrentObjectKeyTemplate string `yaml:"current_object_key_template,omitempty" json:"current_object_key_template,omitempty"`
 	// ContentType 是上传 descriptor 时使用的 content type。
 	ContentType string `yaml:"content_type" json:"content_type"`
 }
 
-// IsZero lets yaml omit descriptor for service projects.
+// IsZero 允许序列化服务项目时省略描述文件配置。
 func (cfg DescriptorConfig) IsZero() bool {
 	return cfg == DescriptorConfig{}
-}
-
-// ConsulConfig 保存 descriptor current 发布配置。
-type ConsulConfig struct {
-	// Address 是 Consul HTTP API 地址。
-	Address string `yaml:"address,omitempty" json:"address,omitempty"`
-	// DescriptorCurrentKey 是 api-gateway watch 的 descriptor current key。
-	DescriptorCurrentKey string `yaml:"descriptor_current_key,omitempty" json:"descriptor_current_key,omitempty"`
 }
 
 // S3Config 保存 S3 兼容对象存储配置。
@@ -177,7 +157,7 @@ type S3Config struct {
 	ForcePathStyle bool `yaml:"force_path_style" json:"force_path_style"`
 }
 
-// IsZero lets yaml omit s3 for service projects.
+// IsZero 允许序列化服务项目时省略对象存储配置。
 func (cfg S3Config) IsZero() bool {
 	return cfg == S3Config{}
 }
@@ -190,8 +170,8 @@ type InitOptions struct {
 	ProjectType string
 	// ServiceName 是服务名。
 	ServiceName string
-	// AppID 是 Firefly app id。
-	AppID string
+	// AppId 是 Firefly app id。
+	AppId string
 	// Namespace 是服务或 proto 项目命名空间。
 	Namespace string
 	// Language 是项目语言。
@@ -216,12 +196,8 @@ type InitOptions struct {
 	DescriptorDir string
 	// FileTemplate 是 descriptor 文件名模板。
 	FileTemplate string
-	// CurrentFileTemplate 是 current descriptor 文件名模板。
-	CurrentFileTemplate string
 	// ObjectKeyTemplate 是 S3 object key 模板。
 	ObjectKeyTemplate string
-	// CurrentObjectKeyTemplate 是 current S3 object key 模板。
-	CurrentObjectKeyTemplate string
 	// ContentType 是上传 content type。
 	ContentType string
 	// S3Profile 是 AWS shared config profile。
@@ -234,10 +210,6 @@ type InitOptions struct {
 	S3Bucket string
 	// ForcePathStyle 控制是否使用 path-style 地址。
 	ForcePathStyle bool
-	// ConsulAddress 是 Consul HTTP API 地址。
-	ConsulAddress string
-	// DescriptorCurrentKey 是 api-gateway watch 的 descriptor current key。
-	DescriptorCurrentKey string
 	// Overwrite 控制是否覆盖已有 project.yaml。
 	Overwrite bool
 }
@@ -250,22 +222,16 @@ type Resolved struct {
 	ProjectType string
 	// Namespace 是服务或 proto 项目 namespace。
 	Namespace string
+	// IdentityChecks 记录启动配置与服务项目信息逐项比对的结果。
+	IdentityChecks []CheckResult
 	// Version 是从 bootstrapConf.app.version 或 proto.version 读取到的版本。
 	Version string
 	// DescriptorFile 是本地 descriptor 文件路径。
 	DescriptorFile string
-	// CurrentDescriptorFile 是本地 current descriptor 文件路径。
-	CurrentDescriptorFile string
 	// ObjectKey 是 S3 object key。
 	ObjectKey string
-	// CurrentObjectKey 是 S3 current object key。
-	CurrentObjectKey string
 	// VersionedRef 是版本化 descriptor 对象引用。
 	VersionedRef string
-	// CurrentRef 是 current descriptor 对象引用。
-	CurrentRef string
-	// DescriptorCurrentKey 是 api-gateway watch 的 Consul KV key。
-	DescriptorCurrentKey string
 }
 
 // CheckStatus 是本地检查的单项状态。
@@ -373,8 +339,10 @@ func NewConfig(opts InitOptions) (*Config, error) {
 	}
 
 	cfg := &Config{
-		Schema:  SchemaVersion,
-		Project: ProjectConfig{Type: projectType},
+		Schema: SchemaVersion,
+		Project: ProjectConfig{
+			Type: projectType,
+		},
 	}
 
 	if projectType == ProjectTypeProto {
@@ -386,16 +354,10 @@ func NewConfig(opts InitOptions) (*Config, error) {
 			Version:   firstNonEmpty(opts.ProtoVersion, DefaultProtoVersion),
 		}
 		cfg.Descriptor = DescriptorConfig{
-			Dir:                      firstNonEmpty(opts.DescriptorDir, DefaultDescriptorDir),
-			FileTemplate:             firstNonEmpty(opts.FileTemplate, DefaultProtoDescriptorFileTemplate),
-			CurrentFileTemplate:      firstNonEmpty(opts.CurrentFileTemplate, DefaultProtoCurrentFileTemplate),
-			ObjectKeyTemplate:        firstNonEmpty(opts.ObjectKeyTemplate, DefaultProtoObjectKeyTemplate),
-			CurrentObjectKeyTemplate: firstNonEmpty(opts.CurrentObjectKeyTemplate, DefaultProtoCurrentObjectKeyTemplate),
-			ContentType:              firstNonEmpty(opts.ContentType, DefaultDescriptorContentType),
-		}
-		cfg.Consul = ConsulConfig{
-			Address:              strings.TrimSpace(opts.ConsulAddress),
-			DescriptorCurrentKey: firstNonEmpty(opts.DescriptorCurrentKey, DefaultDescriptorCurrentKeyTemplate),
+			Dir:               firstNonEmpty(opts.DescriptorDir, DefaultDescriptorDir),
+			FileTemplate:      firstNonEmpty(opts.FileTemplate, DefaultProtoDescriptorFileTemplate),
+			ObjectKeyTemplate: firstNonEmpty(opts.ObjectKeyTemplate, DefaultProtoObjectKeyTemplate),
+			ContentType:       firstNonEmpty(opts.ContentType, DefaultDescriptorContentType),
 		}
 		cfg.S3 = S3Config{
 			Profile:        strings.TrimSpace(opts.S3Profile),
@@ -405,17 +367,25 @@ func NewConfig(opts InitOptions) (*Config, error) {
 			ForcePathStyle: opts.ForcePathStyle,
 		}
 	} else {
-		service := firstNonEmpty(opts.ServiceName, filepath.Base(root))
-		cfg.Service = ServiceConfig{
-			Name:      service,
-			AppID:     firstNonEmpty(opts.AppID, service),
-			Namespace: firstNonEmpty(opts.Namespace, DefaultNamespace),
-			Language:  strings.ToLower(firstNonEmpty(opts.Language, DefaultLanguage)),
-			Module:    module,
-		}
 		cfg.Bootstrap = BootstrapConfig{
 			File:        firstNonEmpty(opts.BootstrapFile, DefaultBootstrapFile),
 			VersionPath: firstNonEmpty(opts.VersionPath, DefaultBootstrapVersionPath),
+		}
+		raw, err := cfg.Bootstrap.read(root)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+		identity, err := raw.identity()
+		if err != nil {
+			return nil, err
+		}
+		service := firstNonEmpty(opts.ServiceName, identity.Name, filepath.Base(root))
+		cfg.Service = ServiceConfig{
+			Name:      service,
+			AppId:     firstNonEmpty(opts.AppId, identity.AppId, service),
+			Namespace: firstNonEmpty(opts.Namespace, identity.Namespace, DefaultNamespace),
+			Language:  strings.ToLower(firstNonEmpty(opts.Language, DefaultLanguage)),
+			Module:    module,
 		}
 	}
 
@@ -448,17 +418,8 @@ func (cfg *Config) ApplyDefaults() {
 		if cfg.Descriptor.FileTemplate == "" {
 			cfg.Descriptor.FileTemplate = DefaultProtoDescriptorFileTemplate
 		}
-		if cfg.Descriptor.CurrentFileTemplate == "" {
-			cfg.Descriptor.CurrentFileTemplate = DefaultProtoCurrentFileTemplate
-		}
 		if cfg.Descriptor.ObjectKeyTemplate == "" {
 			cfg.Descriptor.ObjectKeyTemplate = DefaultProtoObjectKeyTemplate
-		}
-		if cfg.Descriptor.CurrentObjectKeyTemplate == "" {
-			cfg.Descriptor.CurrentObjectKeyTemplate = DefaultProtoCurrentObjectKeyTemplate
-		}
-		if cfg.Consul.DescriptorCurrentKey == "" {
-			cfg.Consul.DescriptorCurrentKey = DefaultDescriptorCurrentKeyTemplate
 		}
 		if cfg.Descriptor.ContentType == "" {
 			cfg.Descriptor.ContentType = DefaultDescriptorContentType
@@ -476,8 +437,8 @@ func (cfg *Config) ApplyDefaults() {
 		if cfg.Service.Namespace == "" {
 			cfg.Service.Namespace = DefaultNamespace
 		}
-		if cfg.Service.AppID == "" {
-			cfg.Service.AppID = cfg.Service.Name
+		if cfg.Service.AppId == "" {
+			cfg.Service.AppId = cfg.Service.Name
 		}
 		if cfg.Bootstrap.File == "" {
 			cfg.Bootstrap.File = DefaultBootstrapFile
@@ -540,29 +501,29 @@ func (cfg *Config) Resolve(root, configPath string) (*Resolved, error) {
 
 // ResolveWithVersion 推导本地 descriptor 文件和远端对象路径，可覆盖 proto 版本。
 func (cfg *Config) ResolveWithVersion(root, configPath, versionOverride string) (*Resolved, error) {
-	var version string
-	var err error
-	if cfg.IsProtoProject() {
-		version = firstNonEmpty(versionOverride, cfg.Proto.Version)
-		if version == "" {
-			return nil, fmt.Errorf("proto.version is empty")
-		}
-	} else {
-		version, err = cfg.ReadVersion(root)
-		if err != nil {
-			return nil, err
-		}
-	}
-
 	resolved := &Resolved{
 		ConfigPath:  configPath,
 		ProjectType: cfg.Project.Type,
 		Namespace:   cfg.namespace(),
-		Version:     version,
 	}
 	if !cfg.IsProtoProject() {
+		raw, err := cfg.Bootstrap.read(root)
+		if err != nil {
+			return nil, err
+		}
+		resolved.Version, err = raw.version(cfg.Bootstrap.VersionPath)
+		if err != nil {
+			return nil, err
+		}
+		resolved.IdentityChecks = raw.checkIdentity(cfg.Service)
 		return resolved, nil
 	}
+
+	version := firstNonEmpty(versionOverride, cfg.Proto.Version)
+	if !validVersion(version) || strings.EqualFold(version, "current") {
+		return nil, fmt.Errorf("invalid descriptor version %q", version)
+	}
+	resolved.Version = version
 
 	vars := cfg.templateVars(version)
 	fileName := expand(cfg.Descriptor.FileTemplate, vars)
@@ -570,41 +531,112 @@ func (cfg *Config) ResolveWithVersion(root, configPath, versionOverride string) 
 	resolved.DescriptorFile = filepath.Join(root, cfg.Descriptor.Dir, fileName)
 	resolved.ObjectKey = objectKey
 	resolved.VersionedRef = cfg.ResolveDescriptorObjectRef(objectKey)
-	if cfg.IsProtoProject() {
-		currentFileName := expand(cfg.Descriptor.CurrentFileTemplate, vars)
-		currentObjectKey := filepath.ToSlash(expand(cfg.Descriptor.CurrentObjectKeyTemplate, vars))
-		resolved.CurrentDescriptorFile = filepath.Join(root, cfg.Descriptor.Dir, currentFileName)
-		resolved.CurrentObjectKey = currentObjectKey
-		resolved.CurrentRef = cfg.ResolveDescriptorObjectRef(currentObjectKey)
-		resolved.DescriptorCurrentKey = filepath.ToSlash(expand(cfg.Consul.DescriptorCurrentKey, vars))
-	}
 	return resolved, nil
 }
 
-// ReadVersion 从 bootstrap 配置读取服务版本。
-func (cfg *Config) ReadVersion(root string) (string, error) {
-	path := filepath.Join(root, cfg.Bootstrap.File)
+// bootstrapData 只在解析期间持有启动配置，避免将其他字段写入项目信息。
+type bootstrapData map[string]any
+
+// read 统一读取服务初始化和项目检查使用的启动配置。
+func (b BootstrapConfig) read(root string) (bootstrapData, error) {
+	path := b.File
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(root, path)
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return "", fmt.Errorf("read bootstrap config: %w", err)
+		return nil, fmt.Errorf("read bootstrap config: %w", err)
 	}
-	var raw any
+	var raw map[string]any
 	switch strings.ToLower(filepath.Ext(path)) {
 	case ".yaml", ".yml":
 		err = yaml.Unmarshal(data, &raw)
 	default:
 		err = json.Unmarshal(data, &raw)
 	}
-	if err != nil {
-		return "", fmt.Errorf("parse bootstrap config: %w", err)
+	if err != nil || raw == nil {
+		return nil, fmt.Errorf("cannot parse bootstrap config %q as an object", b.File)
 	}
-	value, ok := lookup(raw, strings.Split(cfg.Bootstrap.VersionPath, "."))
+	return raw, nil
+}
+
+// identity 只提取服务身份，拒绝格式不正确的已有字段。
+func (raw bootstrapData) identity() (ServiceConfig, error) {
+	var identity ServiceConfig
+	for _, field := range []struct {
+		// 身份字段所属的配置块和键名。
+		section, key string
+		// 对应的项目字段。
+		dest *string
+	}{
+		{"service", "name", &identity.Name},
+		{"service", "namespace", &identity.Namespace},
+		{"app", "id", &identity.AppId},
+	} {
+		section, exists := raw[field.section]
+		if !exists {
+			continue
+		}
+		fields, ok := section.(map[string]any)
+		if !ok {
+			return ServiceConfig{}, fmt.Errorf("invalid bootstrap section %s", field.section)
+		}
+		value, exists := fields[field.key]
+		if !exists {
+			continue
+		}
+		text, ok := value.(string)
+		if !ok || text == "" || text != strings.TrimSpace(text) {
+			return ServiceConfig{}, fmt.Errorf("invalid bootstrap field %s.%s", field.section, field.key)
+		}
+		*field.dest = text
+	}
+	return identity, nil
+}
+
+// checkIdentity 只报告字段路径和结果，不回显启动配置中的值。
+func (raw bootstrapData) checkIdentity(expected ServiceConfig) []CheckResult {
+	identity, err := raw.identity()
+	if err != nil {
+		return []CheckResult{{Name: "bootstrap identity", Status: CheckFailed, Message: err.Error()}}
+	}
+	var results []CheckResult
+	for _, field := range []struct {
+		// 启动配置中的字段路径。
+		name string
+		// 启动配置与项目配置中的身份值。
+		actual, expected string
+	}{
+		{"service.name", identity.Name, expected.Name},
+		{"service.namespace", identity.Namespace, expected.Namespace},
+		{"app.id", identity.AppId, expected.AppId},
+	} {
+		result := CheckResult{Name: field.name, Status: CheckOK, Message: "matches bootstrap"}
+		switch {
+		case field.actual == "":
+			result.Status, result.Message = CheckWarn, "missing in bootstrap"
+		case field.actual != field.expected:
+			result.Status, result.Message = CheckFailed, "project identity differs from bootstrap"
+		}
+		results = append(results, result)
+	}
+	return results
+}
+
+// version 读取版本标量，避免错误路径指向整个配置块时输出其内容。
+func (raw bootstrapData) version(path string) (string, error) {
+	value, ok := lookup(map[string]any(raw), strings.Split(path, "."))
 	if !ok {
-		return "", fmt.Errorf("bootstrap version path %q not found", cfg.Bootstrap.VersionPath)
+		return "", fmt.Errorf("bootstrap version path %q not found", path)
+	}
+	switch value.(type) {
+	case string, int, uint64, float64:
+	default:
+		return "", fmt.Errorf("bootstrap version path %q must be a string or number", path)
 	}
 	version := strings.TrimSpace(fmt.Sprint(value))
-	if version == "" || version == "<nil>" {
-		return "", fmt.Errorf("bootstrap version path %q is empty", cfg.Bootstrap.VersionPath)
+	if version == "" {
+		return "", fmt.Errorf("bootstrap version path %q is empty", path)
 	}
 	return version, nil
 }
@@ -646,7 +678,11 @@ func ReadFireflyModules(root string) map[string]string {
 func Check(root string) ([]CheckResult, *Config, *Resolved) {
 	results := make([]CheckResult, 0, 12)
 	add := func(name string, status CheckStatus, message string) {
-		results = append(results, CheckResult{Name: name, Status: status, Message: message})
+		results = append(results, CheckResult{
+			Name:    name,
+			Status:  status,
+			Message: message,
+		})
 	}
 
 	cfg, path, err := Load(root)
@@ -669,10 +705,11 @@ func Check(root string) ([]CheckResult, *Config, *Resolved) {
 		checkFile(root, "buf.yaml", "buf.yaml exists", "buf.yaml missing", add)
 	} else {
 		checkFile(root, "buf.gen.yaml", "buf.gen.yaml exists", "buf.gen.yaml missing", add)
-		if manifest := findGatewayManifest(root); manifest == "" {
-			add("gateway manifest", CheckWarn, "gateway.manifest.json not found")
+		manifest := filepath.Join(root, "dep", "protobuf", "gen", "capability.json")
+		if _, err := os.Stat(manifest); err != nil {
+			add("capability", CheckWarn, "capability.json not found")
 		} else {
-			add("gateway manifest", CheckOK, manifest)
+			add("capability", CheckOK, manifest)
 		}
 	}
 
@@ -688,22 +725,13 @@ func Check(root string) ([]CheckResult, *Config, *Resolved) {
 			add("proto version", CheckOK, resolved.Version)
 		} else {
 			add("bootstrap version", CheckOK, resolved.Version)
+			results = append(results, resolved.IdentityChecks...)
 		}
 		if cfg.IsProtoProject() {
 			if _, err = os.Stat(resolved.DescriptorFile); err != nil {
 				add("descriptor file", CheckWarn, fmt.Sprintf("%s not found", resolved.DescriptorFile))
 			} else {
 				add("descriptor file", CheckOK, resolved.DescriptorFile)
-			}
-			if _, err = os.Stat(resolved.CurrentDescriptorFile); err != nil {
-				add("current descriptor file", CheckWarn, fmt.Sprintf("%s not found", resolved.CurrentDescriptorFile))
-			} else {
-				add("current descriptor file", CheckOK, resolved.CurrentDescriptorFile)
-			}
-			if resolved.DescriptorCurrentKey == "" {
-				add("descriptor current key", CheckFailed, "consul.descriptor_current_key is empty")
-			} else {
-				add("descriptor current key", CheckOK, resolved.DescriptorCurrentKey)
 			}
 		}
 	}
@@ -745,6 +773,7 @@ func (cfg *Config) templateVars(version string) map[string]string {
 	}
 }
 
+// namespace 按项目类型取得对应的命名空间。
 func (cfg *Config) namespace() string {
 	if cfg.IsProtoProject() {
 		return cfg.Proto.Namespace
@@ -752,17 +781,16 @@ func (cfg *Config) namespace() string {
 	return cfg.Service.Namespace
 }
 
+// normalizeProjectType 规范化项目类型用于后续配置校验。
 func normalizeProjectType(value string) string {
 	return strings.ToLower(strings.TrimSpace(value))
 }
 
+// validateProtoTemplates 限制协议项目可使用的路径模板。
 func validateProtoTemplates(cfg *Config) error {
 	templates := map[string]string{
-		"descriptor.file_template":               cfg.Descriptor.FileTemplate,
-		"descriptor.current_file_template":       cfg.Descriptor.CurrentFileTemplate,
-		"descriptor.object_key_template":         cfg.Descriptor.ObjectKeyTemplate,
-		"descriptor.current_object_key_template": cfg.Descriptor.CurrentObjectKeyTemplate,
-		"consul.descriptor_current_key":          cfg.Consul.DescriptorCurrentKey,
+		"descriptor.file_template":       cfg.Descriptor.FileTemplate,
+		"descriptor.object_key_template": cfg.Descriptor.ObjectKeyTemplate,
 	}
 	for name, value := range templates {
 		forbidden := forbiddenProtoTemplateVar(value)
@@ -773,6 +801,7 @@ func validateProtoTemplates(cfg *Config) error {
 	return nil
 }
 
+// forbiddenProtoTemplateVar 识别不允许出现在协议项目模板中的变量。
 func forbiddenProtoTemplateVar(value string) string {
 	for _, name := range []string{"service", "app_id"} {
 		token := "${" + name + "}"
@@ -783,6 +812,7 @@ func forbiddenProtoTemplateVar(value string) string {
 	return ""
 }
 
+// topLevelSections 收集顶层配置段，用于检查项目类型与配置是否匹配。
 func topLevelSections(data []byte) (map[string]bool, error) {
 	var doc yaml.Node
 	if err := yaml.Unmarshal(data, &doc); err != nil {
@@ -802,6 +832,7 @@ func topLevelSections(data []byte) (map[string]bool, error) {
 	return sections, nil
 }
 
+// unsupportedProjectTypeError 返回带可用类型提示的配置错误。
 func unsupportedProjectTypeError(value string) error {
 	if normalizeProjectType(value) == "proto_repo" {
 		return fmt.Errorf("unsupported project type %q; use %q for proto projects", value, ProjectTypeProto)
@@ -877,21 +908,6 @@ func checkAnyFile(root, name string, candidates []string, okMessage, missingMess
 	add(name, CheckWarn, missingMessage)
 }
 
-// findGatewayManifest 查找 gateway.manifest.json 常见位置。
-func findGatewayManifest(root string) string {
-	// 仅检查本地路径，不连接 gateway。
-	candidates := []string{
-		filepath.Join(root, "dep", "protobuf", "gen", "gateway.manifest.json"),
-		filepath.Join(root, "dep", "protobuf", "manifest", "gateway.manifest.json"),
-	}
-	for _, candidate := range candidates {
-		if _, err := os.Stat(candidate); err == nil {
-			return candidate
-		}
-	}
-	return ""
-}
-
 // hasCredentials 判断是否存在 AWS SDK 可用的凭证来源。
 func hasCredentials(profile string) bool {
 	// 环境变量中的 AK/SK 是最直接来源。
@@ -909,4 +925,9 @@ func hasCredentials(profile string) bool {
 		}
 	}
 	return false
+}
+
+// validVersion 验证可用于不可变对象路径的版本标识。
+func validVersion(v string) bool {
+	return v != "" && v != "." && v != ".." && !strings.ContainsAny(v, "/\\?#% \t\r\n")
 }

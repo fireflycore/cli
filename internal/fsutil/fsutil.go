@@ -99,9 +99,9 @@ func CopyFile(src, dst string, mode os.FileMode) error {
 }
 
 // ReplaceInTextFiles 遍历目录，对文本文件执行字符串替换。
-func ReplaceInTextFiles(root string, replacements map[string]string, skipNames map[string]bool) error {
+func ReplaceInTextFiles(root string, replacements *strings.Replacer, skipNames map[string]bool) error {
 	// 空替换表无需遍历文件系统。
-	if len(replacements) == 0 {
+	if replacements == nil {
 		return nil
 	}
 	// 递归遍历目标目录。
@@ -129,11 +129,8 @@ func ReplaceInTextFiles(root string, replacements map[string]string, skipNames m
 		if isBinary(data) {
 			return nil
 		}
-		// 执行所有替换规则。
-		next := string(data)
-		for oldText, newText := range replacements {
-			next = strings.ReplaceAll(next, oldText, newText)
-		}
+		// 只替换一次，避免再次改写刚写入的模块名。
+		next := replacements.Replace(string(data))
 		// 内容没有变化时不写回，减少无意义的文件时间戳变动。
 		if next == string(data) {
 			return nil

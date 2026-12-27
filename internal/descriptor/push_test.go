@@ -2,7 +2,9 @@ package descriptor
 
 import (
 	"context"
-	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -33,61 +35,46 @@ func TestBuildProtoDescriptorWithFakeBuf(t *testing.T) {
 	if result.File != filepath.Join(root, "dep", "protobuf", "gen", "lhdht", "v0.0.1.pb") {
 		t.Fatalf("file = %s", result.File)
 	}
-	if data := readFile(t, result.CurrentFile); string(data) != "fake descriptor" {
-		t.Fatalf("current descriptor = %q", data)
+	if data := readFile(t, result.File); string(data) != "fake descriptor" {
+		t.Fatalf("descriptor = %q", data)
 	}
 	if result.SHA256 == "" || result.Size == 0 {
 		t.Fatalf("digest not populated: sha=%s size=%d", result.SHA256, result.Size)
 	}
 }
 
-func TestPublishDryRunBuildsCurrentJSON(t *testing.T) {
+func TestPushOnlyVersionedDescriptor(t *testing.T) {
 	root := t.TempDir()
-	writeFile(t, root, "go.mod", "module github.com/lhdht/proto\n")
 	saveProtoProject(t, root)
-	buf := fakeBuf(t, root)
-
-	result, err := Publish(context.Background(), PublishOptions{
-		PushOptions: PushOptions{
-			Root:   root,
-			DryRun: true,
-		},
-		Buf:            buf,
-		SourceRevision: "abc123",
-	})
-	if err != nil {
-		t.Fatal(err)
+	writeFile(t, root, "d.pb", "descriptor")
+	t.Setenv("AWS_PROFILE", "")
+	t.Setenv("AWS_CONFIG_FILE", filepath.Join(root, "config"))
+	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", filepath.Join(root, "credentials"))
+	t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, err := io.ReadAll(r.Body)
+		if err != nil || string(raw) != "descriptor" || r.Method != "PUT" || r.URL.Path != "/example/lhdht/v0.0.1.pb" || r.Header.Get("If-None-Match") != "*" || r.Header.Get("X-Amz-Checksum-Sha256") == "" {
+			t.Error("unexpected upload", r.Method, r.URL.Path, err)
+			w.WriteHeader(400)
+		}
+	}))
+	defer server.Close()
+	opts := PushOptions{
+		Root:            root,
+		File:            "d.pb",
+		Bucket:          "example",
+		Endpoint:        server.URL,
+		ForcePathStyle:  true,
+		AccessKeyId:     "test",
+		SecretAccessKey: "test",
 	}
-	if result.CurrentKey != "lhdht/api-gateway/descriptor/current" {
-		t.Fatalf("current key = %s", result.CurrentKey)
+	result, err := Push(t.Context(), opts)
+	if err != nil || result.VersionedRef != "s3://example/lhdht/v0.0.1.pb" || result.Size != 10 {
+		t.Fatal(result, err)
 	}
-	var doc map[string]string
-	if err := json.Unmarshal(result.CurrentJSON, &doc); err != nil {
-		t.Fatal(err)
-	}
-	if doc["schema"] != "firefly.api_gateway.descriptor.v1" {
-		t.Fatalf("schema = %s", doc["schema"])
-	}
-	if doc["namespace"] != "lhdht" {
-		t.Fatalf("namespace = %s", doc["namespace"])
-	}
-	if doc["version"] != "v0.0.1" {
-		t.Fatalf("version = %s", doc["version"])
-	}
-	if doc["ref"] != "s3://descriptor/lhdht/v0.0.1.pb" {
-		t.Fatalf("ref = %s", doc["ref"])
-	}
-	if doc["current_ref"] != "s3://descriptor/lhdht/current.pb" {
-		t.Fatalf("current_ref = %s", doc["current_ref"])
-	}
-	if doc["proto_repo"] != "lhdht/backend/proto" {
-		t.Fatalf("proto_repo = %s", doc["proto_repo"])
-	}
-	if doc["source_revision"] != "abc123" {
-		t.Fatalf("source_revision = %s", doc["source_revision"])
-	}
-	if doc["sha256"] == "" {
-		t.Fatal("sha256 is empty")
+	opts.Key = "lhdht/current.pb"
+	if _, err = Push(t.Context(), opts); err == nil {
+		t.Fatal("accepted mutable key")
 	}
 }
 
@@ -106,7 +93,10 @@ func TestPushRejectsServiceProject(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, err = Push(context.Background(), PushOptions{Root: root, DryRun: true})
+	_, err = Push(context.Background(), PushOptions{
+		Root:   root,
+		DryRun: true,
+	})
 	if err == nil {
 		t.Fatal("expected descriptor push to reject service project")
 	}
@@ -118,13 +108,12 @@ func TestPushRejectsServiceProject(t *testing.T) {
 func saveProtoProject(t *testing.T, root string) {
 	t.Helper()
 	cfg, err := project.NewConfig(project.InitOptions{
-		Root:          root,
-		ProjectType:   project.ProjectTypeProto,
-		Namespace:     "lhdht",
-		ProtoRepo:     "lhdht/backend/proto",
-		ProtoModule:   "buf.build/lhdht/grpc",
-		ProtoVersion:  "v0.0.1",
-		ConsulAddress: "http://127.0.0.1:18500",
+		Root:         root,
+		ProjectType:  project.ProjectTypeProto,
+		Namespace:    "lhdht",
+		ProtoRepo:    "lhdht/backend/proto",
+		ProtoModule:  "buf.build/lhdht/grpc",
+		ProtoVersion: "v0.0.1",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -162,4 +151,43 @@ func readFile(t *testing.T, path string) []byte {
 		t.Fatal(err)
 	}
 	return data
+}
+
+func TestPushReportsEffectiveBucketAndKey(t *testing.T) {
+	root := t.TempDir()
+	saveProtoProject(t, root)
+	writeFile(t, root, "d.pb", "descriptor")
+	for _, tt := range []struct {
+		flag string
+		env  string
+		want string
+	}{
+		{
+			flag: "",
+			env:  "",
+			want: "descriptor",
+		},
+		{
+			flag: "",
+			env:  "from-env",
+			want: "from-env",
+		},
+		{
+			flag: "explicit",
+			env:  "from-env",
+			want: "explicit",
+		},
+	} {
+		t.Setenv("FIREFLY_S3_BUCKET", tt.env)
+		result, err := Push(t.Context(), PushOptions{
+			Root:   root,
+			File:   "d.pb",
+			DryRun: true,
+			Bucket: tt.flag,
+			Key:    "custom/v0.0.1.pb",
+		})
+		if err != nil || result.Bucket != tt.want || result.VersionedRef != "s3://"+tt.want+"/custom/v0.0.1.pb" {
+			t.Fatal(result, err)
+		}
+	}
 }
