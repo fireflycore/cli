@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -20,7 +19,7 @@ import (
 type Consul struct {
 	// 发布命令指定的 Consul 地址。
 	base string
-	// 仅供当前发布角色使用的凭证。
+	// 当前发布角色的可选凭证，空值表示不发送令牌头。
 	token string
 	// 应与两端预检配置一致的数据中心。
 	Datacenter string
@@ -28,19 +27,12 @@ type Consul struct {
 	client *http.Client
 }
 
-// 禁止环境中的 Consul 配置、代理和重定向改变发布目标。
-// 仅回环允许明文 HTTP，每条命令只读取本角色的凭证。
+// NewConsul 只连接显式指定的 HTTP 或 HTTPS 地址，不通过环境代理或重定向更换目标。
 func NewConsul(addr, token string) (*Consul, error) {
 	u, err := url.Parse(addr)
-	if err != nil || u.Hostname() == "" || u.User != nil || u.ForceQuery || u.RawQuery != "" || u.Fragment != "" || u.Path != "" && u.Path != "/" {
-		return nil, errors.New("expected a Consul origin")
-	}
-	local := net.ParseIP(u.Hostname()).IsLoopback()
-	if u.Scheme != "https" && !(u.Scheme == "http" && local) {
-		return nil, errors.New("Consul requires HTTPS outside loopback")
-	}
-	if strings.TrimSpace(token) == "" {
-		return nil, errors.New("missing role token")
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil ||
+		u.ForceQuery || u.RawQuery != "" || strings.Contains(addr, "#") || (u.Path != "" && u.Path != "/") {
+		return nil, errors.New("expected an HTTP or HTTPS Consul origin")
 	}
 	client := &http.Client{
 		Timeout:       10 * time.Second,
@@ -49,12 +41,12 @@ func NewConsul(addr, token string) (*Consul, error) {
 	}
 	return &Consul{
 		base:   strings.TrimSuffix(addr, "/"),
-		token:  token,
+		token:  strings.TrimSpace(token),
 		client: client,
 	}, nil
 }
 
-// call 发送带角色凭证的请求并限制响应大小。
+// call 仅在配置了当前角色的令牌时附加凭证，并限制响应大小。
 func (c *Consul) call(ctx context.Context, method, path string, body []byte) ([]byte, int, error) {
 	req, err := http.NewRequestWithContext(ctx, method, c.base+path, bytes.NewReader(body))
 	if err != nil {
@@ -65,7 +57,9 @@ func (c *Consul) call(ctx context.Context, method, path string, body []byte) ([]
 		q.Set("dc", c.Datacenter)
 		req.URL.RawQuery = q.Encode()
 	}
-	req.Header.Set("X-Consul-Token", c.token)
+	if c.token != "" {
+		req.Header.Set("X-Consul-Token", c.token)
+	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}

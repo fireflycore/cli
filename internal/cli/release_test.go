@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -46,6 +47,44 @@ func TestReleaseRoleAndRequiredDecisions(t *testing.T) {
 	if !strings.Contains(run(true, "status", "--consul", server.URL), `"generation":0`) {
 		t.Fatal("bad initial status")
 	}
+	// 无当前角色令牌时，不能借用其他角色或 Consul 的通用令牌。
+	key := "firefly/routing/v2/dev/a/demo/releases/" + d
+	raw, err := os.ReadFile(filepath.Join(root, "routing", "releases", d))
+	if err != nil {
+		t.Fatal(err)
+	}
+	anonymous := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Values("X-Consul-Token") != nil {
+			t.Error("unexpected token header")
+		}
+		switch r.URL.Path {
+		case "/v1/kv/" + key:
+			if r.Method == http.MethodPut && r.URL.RawQuery == "cas=0" {
+				body, err := io.ReadAll(r.Body)
+				if err != nil || !bytes.Equal(body, raw) {
+					t.Error("unexpected release body", err)
+				}
+				_, _ = w.Write([]byte("true"))
+				return
+			}
+			if r.Method != http.MethodGet || r.URL.RawQuery != "consistent" {
+				t.Error("unexpected release operation", r.Method, r.URL)
+			}
+			_ = json.NewEncoder(w).Encode([]map[string]any{{"Key": key, "ModifyIndex": 1, "Value": raw}})
+		default:
+			w.WriteHeader(http.StatusForbidden)
+		}
+	}))
+	defer anonymous.Close()
+	t.Setenv("FIREFLY_ROUTING_STAGE_TOKEN", "")
+	if got := run(true, "stage", "--consul", anonymous.URL, "--digest", d); got != d {
+		t.Fatal(got)
+	}
+	t.Setenv("FIREFLY_ROUTING_READ_TOKEN", "  ")
+	t.Setenv("FIREFLY_ROUTING_STAGE_TOKEN", "stage")
+	if got := run(false, "status", "--consul", anonymous.URL); !strings.Contains(got, "HTTP 403") {
+		t.Fatal(got)
+	}
 	for _, tc := range []struct {
 		action string
 		want   string
@@ -63,7 +102,7 @@ func TestReleaseRoleAndRequiredDecisions(t *testing.T) {
 		},
 		{
 			action: "activate",
-			want:   "missing role token",
+			want:   "require --sidecar-config and --gateway-config",
 			args:   []string{"--expect-index", "0", "--expect-generation", "0"},
 		},
 	} {

@@ -101,7 +101,7 @@ func NewReleaseCommand(runtime Runtime) *cobra.Command {
 		}
 		if role != "" {
 			f.StringVar(&dc, "datacenter", "", "Consul datacenter (defaults to deployment for activation)")
-			f.StringVar(&addr, "consul", "", "Consul origin, requires FIREFLY_ROUTING_"+role+"_TOKEN")
+			f.StringVar(&addr, "consul", "", "HTTP or HTTPS Consul origin (optional token via FIREFLY_ROUTING_"+role+"_TOKEN)")
 		}
 		cmd.RunE = func(cmd *cobra.Command, _ []string) error {
 			ctx := cmd.Context()

@@ -10,9 +10,22 @@ import (
 	"github.com/fireflycore/go-control-contract/routing"
 )
 
-func TestConsulConditionalWriteAndNoRedirect(t *testing.T) {
+func TestConsulOrigin(t *testing.T) {
+	for _, addr := range []string{"http://192.0.2.1:8500", "http://consul.internal/", "https://example.org"} {
+		for _, token := range []string{"", "test"} {
+			if _, err := NewConsul(addr, token); err != nil {
+				t.Errorf("%s: %v", addr, err)
+			}
+		}
+	}
 	for _, bad := range []string{
-		"http://example.org",
+		"ftp://example.org",
+		"//example.org",
+		"http://",
+		"http://example.org/#fragment",
+		"http://example.org#",
+		"http://example.org/%2F",
+		"http://example.org?",
 		"https://example.org/?query",
 		"https://example.org/path",
 		"https://user@example.org",
@@ -22,9 +35,9 @@ func TestConsulConditionalWriteAndNoRedirect(t *testing.T) {
 			t.Fatal(bad)
 		}
 	}
-	if _, err := NewConsul("https://example.org", ""); err == nil {
-		t.Fatal("missing role token")
-	}
+}
+
+func TestConsulConditionalWriteAndNoRedirect(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("X-Consul-Token") != "stage-test" {
 			t.Error("wrong role")

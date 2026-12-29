@@ -94,9 +94,11 @@ firefly release diff "${scope[@]}" --base "$a" --digest "$entry"
 
 ## 预置、激活和回退
 
-所有远端命令要求显式 `--consul`，只允许 HTTPS 或数字回环地址的 HTTP。每一步在独立进程中注入相应令牌，禁止共用实例登记凭证。目标根键为 `firefly/routing/v2/{env}/{cluster}/{namespace}/`。
+所有远端命令都要用 `--consul` 显式指定 HTTP 或 HTTPS 地址，例如 `http://consul.internal:8500`。目标根键为 `firefly/routing/v2/{env}/{cluster}/{namespace}/`。
 
-| 操作 | 环境变量 | 所需访问范围 |
+角色令牌可选。未设置或仅含空白时，CLI 省略 `X-Consul-Token`，由 Consul 按服务端配置决定权限。各命令只读取下表对应的变量，不使用 `CONSUL_HTTP_TOKEN`、其他角色的令牌或实例登记凭证。HTTP 会明文传输请求内容和已配置的令牌，携带令牌或跨不可信网络时建议使用 HTTPS。
+
+| 操作 | 可选令牌环境变量 | 所需访问范围 |
 | --- | --- | --- |
 | stage | `FIREFLY_ROUTING_STAGE_TOKEN` | 部署身份和清单的读取、条件创建 |
 | status | `FIREFLY_ROUTING_READ_TOKEN` | 只读指针、历史和完整制品 |
