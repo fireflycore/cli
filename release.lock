@@ -1,4 +1,3 @@
-sidecar-agent v0.2.0 caf0565da81a2e3ddcc22c80136a89543d1e84658476239a94720a67a71b69f8
-api-gateway v0.1.0 4632e32f223daf885e3b42d58c0f1204f3e4dd0caa0ff0bca4a955f8f4bb2773
-go-layout v0.5.0
-protoc-gen-gateway-manifest v0.1.0
+sidecar-agent v0.3.0 50552b92f05804f3f48c82c9722f93ea06129fd7670c3b90e5bdbd05587911fe
+api-gateway v0.2.0 a0c943605253cf39878370932b102e3aa8981162ba7a4a85aa715db3c3a68b8d
+go-layout v0.6.1

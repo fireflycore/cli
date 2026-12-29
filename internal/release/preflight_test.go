@@ -224,3 +224,42 @@ func TestNewCompilersRequiresJointBundle(t *testing.T) {
 		}
 	}
 }
+
+func TestDescriptorOnlyChangesDoNotRequireUnrelatedInstances(t *testing.T) {
+	const path = "/demo.Service/Get"
+	before := routing.Approval{InternalMethods: []string{path}, Signatures: map[string]string{path: routing.Digest([]byte("v1"))}}
+	after := before
+	c := Change{Before: &before, After: &after, Descriptor: &routing.DescriptorRef{Ref: "s3://artifacts/demo/v2.0.0.pb"}}
+	if requiresCandidate(c) || requiresCandidate(Change{After: &routing.Approval{}}) {
+		t.Fatal("unchanged RPC or identity-only release requires a new instance")
+	}
+	after.Signatures = map[string]string{path: routing.Digest([]byte("v2"))}
+	if !requiresCandidate(c) {
+		t.Fatal("changed RPC schema skipped endpoint check")
+	}
+}
+
+// 仅 TCP 和租约通过不足以放行新增方法，预检前后都须有兼容的实例。
+func TestActivationRequiresApprovedRPCBeforeAndAfterCompilation(t *testing.T) {
+	for _, during := range []bool{false, true} {
+		p, m, _, digest, _ := staged(t)
+		change := func() {
+			for i, tag := range m.tags {
+				if strings.HasPrefix(tag, "rpc=/pkg.Orders/Create@") {
+					m.tags[i] = routing.RPC{Path: "/pkg.Orders/Create", Signature: routing.Digest([]byte("incompatible"))}.Tag()
+				}
+			}
+		}
+		if during {
+			c := compilers()
+			c.check = func(preflight.Input) error { change(); return nil }
+			p.Compilers = c
+		} else {
+			change()
+		}
+		_, err := p.Activate(t.Context(), Request{Digest: digest})
+		if err == nil || !strings.Contains(err.Error(), "/pkg.Orders/Create") || m.commits != 0 {
+			t.Fatalf("during=%v: %v, commits=%d", during, err, m.commits)
+		}
+	}
+}

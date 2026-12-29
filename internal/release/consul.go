@@ -212,7 +212,7 @@ type entry struct {
 		Port int
 		// 服务标签，包含登记时声明的集群。
 		Tags []string
-		// 服务归属、能力摘要和本轮接管信息。
+		// 服务归属、身份摘要和本轮接管信息。
 		Meta map[string]string
 	}
 	// 同一次查询返回的节点和服务检查。

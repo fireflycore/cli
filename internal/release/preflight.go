@@ -35,9 +35,21 @@ func requiresCandidate(c Change) bool {
 	if c.After == nil {
 		return false
 	}
-	return c.Before == nil || c.Before.Digest != c.After.Digest || !subset(c.After.InternalMethods, c.Before.InternalMethods) ||
-		slices.ContainsFunc(c.After.External, func(e routing.Entry) bool { return !slices.Contains(c.Before.External, e) }) ||
-		c.Descriptor != nil && !samePin(c.Descriptor, c.PreviousDescriptor)
+	if len(c.After.InternalMethods) == 0 && len(c.After.External) == 0 {
+		return false
+	}
+	if c.Before == nil || c.Before.Digest != c.After.Digest || !subset(c.After.InternalMethods, c.Before.InternalMethods) {
+		return true
+	}
+	for path, sig := range c.After.Signatures {
+		if c.Before.Signatures[path] != sig {
+			return true
+		}
+	}
+	// 转码规则还依赖 HTTP 注解中的 body 等选项，切换描述文件时须重新检查。
+	return slices.ContainsFunc(c.After.External, func(e routing.Entry) bool {
+		return !slices.Contains(c.Before.External, e) || e.Verb != "" && e.FullMethod != "" && !samePin(c.Descriptor, c.PreviousDescriptor)
+	})
 }
 
 // preflight 组装候选和相关命名空间，编译后复查健康并返回事务条件。
@@ -51,7 +63,8 @@ func (p Publisher) preflight(ctx context.Context, next Bundle, target routing.Ac
 	}
 	required := map[string]bool{}
 	for _, c := range changes {
-		if requiresCandidate(c) {
+		providerChanged := c.After != nil && plan.Gateway.Provider.Matches(p.Scope.Namespace, *c.After) && (c.Before == nil || c.After.Digest != c.Before.Digest)
+		if requiresCandidate(c) || providerChanged {
 			required[c.Service] = true
 		}
 	}
@@ -69,16 +82,19 @@ func (p Publisher) preflight(ctx context.Context, next Bundle, target routing.Ac
 	add := func(b Bundle, a routing.Active) error {
 		ns := b.Release.Scope.Namespace
 		n := preflight.Namespace{
-			Active:       a,
-			Release:      b.Release,
-			Capabilities: b.Capabilities,
-			Endpoints:    map[string][]routing.Registration{},
+			Active:    a,
+			Release:   b.Release,
+			Bindings:  b.Bindings,
+			Endpoints: map[string][]routing.Registration{},
 		}
-		if pin := b.Release.Descriptor; pin != nil && slices.Contains(plan.Gateway.Namespaces, ns) {
+		if pin := b.Release.Descriptor; pin != nil {
 			n.DescriptorPath = filepath.Join(dir, fmt.Sprintf("%d.pb", len(in.Namespaces)))
 			if err := descriptor.Fetch(ctx, ns, *pin, n.DescriptorPath); err != nil {
 				return err
 			}
+		}
+		if err := n.VerifyDescriptor(); err != nil {
+			return err
 		}
 		in.Namespaces = append(in.Namespaces, n)
 		return nil
@@ -86,7 +102,7 @@ func (p Publisher) preflight(ctx context.Context, next Bundle, target routing.Ac
 	if err = add(next, target); err != nil {
 		return nil, err
 	}
-	// 删除授权或在摘要不变时缩小授权集合，不会引入新目标。
+	// 纯撤权、无授权身份预置及未改变获批方法的协议升级都不会引入新目标。
 	// 撤权不应受其他命名空间可用性或实例健康状态阻塞。
 	if !in.Withdrawal {
 		names := slices.Concat(plan.Sidecar.Namespaces, plan.Gateway.Namespaces)
@@ -164,6 +180,24 @@ func (p Publisher) collectEndpoints(ctx context.Context, in preflight.Input, req
 			}
 			if must && len(endpoints) == 0 {
 				return fmt.Errorf("no passing TCP and lease for %s.%s at %s", name, scope.Namespace, a.Digest)
+			}
+			if must {
+				for path, sig := range a.Signatures {
+					rpc := routing.RPC{Path: path, Signature: sig}
+					matches := func(rows []routing.Registration) []routing.Registration {
+						var selected []routing.Registration
+						for _, e := range rows {
+							if slices.Contains(e.Tags, rpc.Tag()) {
+								selected = append(selected, e)
+							}
+						}
+						return selected
+					}
+					now := matches(endpoints)
+					if len(now) == 0 || verify && !stillPassing(matches(n.Endpoints[name]), now) {
+						return fmt.Errorf("no verified passing endpoint for %s on %s", path, name)
+					}
+				}
 			}
 			if verify {
 				if !stillPassing(n.Endpoints[name], endpoints) {

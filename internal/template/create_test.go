@@ -17,14 +17,10 @@ func TestCreateBindsModuleAndServiceSeparately(t *testing.T) {
 		"go.mod":              "module go-layout\n",
 		"service.go":          `import "go-layout/internal/server"`,
 		"run.sh":              `project_name="go-layout"`,
-		"conf/bootstrap.json": `{"sidecar_agent":{"capability_digest":""},"app":{"name":"go-layout"},"service":{"name":"go-layout","namespace":"demo","type":"svc","cluster_domain":"local","port":9091}}`,
+		"conf/bootstrap.json": `{"sidecar_agent":{},"app":{"name":"go-layout"},"service":{"name":"go-layout","namespace":"demo","type":"svc","cluster_domain":"local","port":9091}}`,
 		"buf.gen.yaml": `plugins:
   - remote: buf.build/grpc/go
     opt: paths=source_relative
-  - local: protoc-gen-gateway-manifest
-    strategy: all
-    opt:
-      - include_package_prefix=acme.demo.
     # 保留模板注释
 managed:
   override:
@@ -54,7 +50,7 @@ managed:
 		"service.go":          {opts.Module + "/internal/server"},
 		"run.sh":              {`project_name="sample"`},
 		"conf/bootstrap.json": {`"id": "orders-app"`, `"name": "orders"`},
-		"buf.gen.yaml":        {"# 保留模板注释", "include_package_prefix=acme.demo.", opts.Module + "/dep/protobuf/gen"},
+		"buf.gen.yaml":        {"# 保留模板注释", opts.Module + "/dep/protobuf/gen"},
 	} {
 		raw, err := os.ReadFile(filepath.Join(result.Path, k))
 		if err != nil {
@@ -75,7 +71,7 @@ managed:
 	}
 }
 
-func TestCapabilityTemplateContract(t *testing.T) {
+func TestRegistrationTemplateContract(t *testing.T) {
 	root := t.TempDir()
 	dir := filepath.Join(root, "conf")
 	if err := os.Mkdir(dir, 0755); err != nil {
@@ -90,16 +86,15 @@ func TestCapabilityTemplateContract(t *testing.T) {
 
 	write("conf/bootstrap.json", `{"sidecar_agent":{}}`)
 	write("buf.gen.yaml", "plugins: []")
-	if err := checkCapabilityTemplate(root); err == nil || !strings.Contains(err.Error(), "capability_digest") {
-		t.Fatalf("expected missing capability digest, got %v", err)
+	if err := checkRegistrationTemplate(root); err == nil || !strings.Contains(err.Error(), "service configuration") {
+		t.Fatalf("expected missing service identity, got %v", err)
 	}
-	write("conf/bootstrap.json", `{"app":{"id":"orders-app"},"sidecar_agent":{"capability_digest":""},"service":{"name":"orders","namespace":"demo","type":"svc","cluster_domain":"local","port":9091}}`)
-	write("buf.gen.yaml", "plugins: [{local: protoc-gen-gateway-manifest, strategy: all}]")
-	if err := checkCapabilityTemplate(root); err != nil {
+	write("conf/bootstrap.json", `{"app":{"id":"orders-app"},"sidecar_agent":{},"service":{"name":"orders","namespace":"demo","type":"svc","cluster_domain":"local","port":9091}}`)
+	write("buf.gen.yaml", "plugins: [{remote: buf.build/grpc/go}]")
+	if err := checkRegistrationTemplate(root); err != nil {
 		t.Fatal(err)
 	}
 	for _, bad := range []string{
-		"plugins: []",
 		"plugins: [{local: protoc-gen-gateway-manifest, strategy: all}, {local: protoc-gen-gateway-manifest, strategy: all}]",
 		"plugins: [{local: protoc-gen-gateway-manifest, strategy: all, opt: 'include_service=test,dns=old'}]",
 		"plugins: [{local: protoc-gen-gateway-manifest, opt: [app_id=test]}]",
@@ -107,7 +102,7 @@ func TestCapabilityTemplateContract(t *testing.T) {
 		"plugins: [{local: protoc-gen-gateway-manifest, strategy: all, opt: [app_id=x]}]",
 	} {
 		write("buf.gen.yaml", bad)
-		if err := checkCapabilityTemplate(root); err == nil {
+		if err := checkRegistrationTemplate(root); err == nil {
 			t.Fatal("invalid v2 template accepted")
 		}
 	}
@@ -136,7 +131,7 @@ func TestCreateRejectsOldTemplateWithoutLeavingProject(t *testing.T) {
 		Service:         "orders",
 		AppId:           "orders-app",
 	}
-	if _, err := Create(t.Context(), opts); err == nil || !strings.Contains(err.Error(), "capability_digest") {
+	if _, err := Create(t.Context(), opts); err == nil || !strings.Contains(err.Error(), "service configuration") {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(root, opts.Name)); !os.IsNotExist(err) {

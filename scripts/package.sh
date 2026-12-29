@@ -47,7 +47,7 @@ test "$(go env GOVERSION)" = go1.27.3
 cp LICENSE README.md release.lock "$dir/"
 printf 'version %s\n' "$version" > "$dir/SOURCES"
 tag() { awk -v repo="$1" '$1 == repo { print $2 }' release.lock; }
-for repo in sidecar-agent api-gateway go-layout protoc-gen-gateway-manifest; do
+for repo in sidecar-agent api-gateway go-layout; do
   [[ $(tag "$repo") =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "missing or invalid pin for $repo" >&2; exit 1; }
 done
 check_source() {
@@ -74,6 +74,11 @@ inventory() {
     check_source api-gateway "$(tag api-gateway)"
   fi
 }
+# 联合包所有二进制须与 CLI 模块锁定的契约版本和校验和一致。
+contract=github.com/fireflycore/go-control-contract
+contract_version=$(awk -v dep="$contract" '$1==dep {print $2}' go.mod)
+contract_sum=$(awk -v dep="$contract" -v version="$contract_version" '$1==dep && $2==version {print $3}' go.sum)
+[[ $contract_version =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && $contract_sum == h1:* ]] || { echo "missing control contract pin" >&2; exit 1; }
 inventory > "$tmp/before"
 cat "$tmp/before" >> "$dir/SOURCES"
 build() {
@@ -82,7 +87,7 @@ build() {
    go build -mod=readonly -trimpath -ldflags="-s -w $flags" -o "$binary" "./cmd/$pkg"
    go version -m "$binary" > "$tmp/info"
    grep -Fq "vcs.revision=$(git rev-parse HEAD)" "$tmp/info"
-   awk '$1=="dep" && $2=="github.com/fireflycore/go-control-contract" && $3=="v0.0.1" && $4=="h1:f8itu2oDup2o1MpkJtNeONzyixQfOLRCAfJ4lvZ1jSw=" {ok=1} END {exit !ok}' "$tmp/info")
+   awk -v dep="$contract" -v version="$contract_version" -v sum="$contract_sum" '$1=="dep" && $2==dep && $3==version && $4==sum {ok=1} END {exit !ok}' "$tmp/info")
 }
 pkg=github.com/fireflycore/cli/internal
 flags="-X $pkg/cli.Version=$version -X $pkg/cli.TemplateVersion=$(tag go-layout)"

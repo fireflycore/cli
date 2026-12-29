@@ -35,7 +35,7 @@ type Publisher struct {
 	Compilers JointCompiler
 }
 
-// fetch 从远端加载并核验清单引用的全部能力。
+// fetch 从远端加载并核验清单引用的全部部署身份。
 func (p Publisher) fetch(ctx context.Context, digest string) (Bundle, error) {
 	return load(ctx, p.Scope, digest, func(ctx context.Context, key string) ([]byte, error) {
 		data, index, err := p.Store.Get(ctx, p.Scope.Prefix()+key)
@@ -49,7 +49,7 @@ func (p Publisher) fetch(ctx context.Context, digest string) (Bundle, error) {
 	})
 }
 
-// Stage 在首次写入前先验证清单及其引用的全部能力。
+// Stage 在首次写入前先验证清单及其引用的全部部署身份。
 // 发生并发冲突或响应丢失时，仅当回读字节完全相同才视为成功。
 func (p Publisher) Stage(ctx context.Context, dir, digest string) error {
 	b, err := Load(dir, p.Scope, digest)
@@ -66,7 +66,7 @@ func (p Publisher) Stage(ctx context.Context, dir, digest string) error {
 		return nil
 	}
 	for _, a := range b.Release.Services {
-		if err = put("capabilities/"+a.Digest, b.Capabilities[a.Digest]); err != nil {
+		if err = put("bindings/"+a.Digest, b.Bindings[a.Digest]); err != nil {
 			return err
 		}
 	}
@@ -196,7 +196,7 @@ func (p Publisher) Activate(ctx context.Context, req Request) (State, error) {
 	}
 	var prior routing.Release
 	if old.Index != 0 {
-		// 撤权不能依赖已经废弃的能力仍然健康。
+		// 撤权不能依赖已经废弃的实例仍然健康。
 		raw, _, err := p.Store.Get(ctx, p.Scope.Prefix()+"releases/"+old.ReleaseDigest)
 		if err != nil {
 			return old, err

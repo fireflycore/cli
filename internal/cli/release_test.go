@@ -73,7 +73,7 @@ func TestReleaseRoleAndRequiredDecisions(t *testing.T) {
 	}
 }
 
-// 同一个构建文件可供不同部署使用，服务身份只影响发布对象。
+// 发布只读取逻辑身份，不读取业务构建文件或泄露凭据。
 func TestReleaseBuildFromBootstrap(t *testing.T) {
 	root := t.TempDir()
 	write := func(name, data string) {
@@ -95,10 +95,8 @@ func TestReleaseBuildFromBootstrap(t *testing.T) {
 		}
 		return strings.TrimSpace(out.String())
 	}
-	const data = `{"version":2,"protocol":"grpc","endpoint_only":true,"methods":[],"http_routes":[]}`
 	const config = `{"app":{"id":"app","env":"dev","secret":"private-value"},"service":{"name":"orders","namespace":"demo","type":"svc","cluster_domain":"cluster.local","port":9090},"server_port":10100}`
-	const pair = "bootstrap.json=capability.json"
-	write("capability.json", data)
+	const pair = "bootstrap.json"
 	write("bootstrap.json", config)
 	for _, bad := range []string{
 		"capability.json",
@@ -107,7 +105,7 @@ func TestReleaseBuildFromBootstrap(t *testing.T) {
 		"missing=capability.json",
 		"bootstrap.json=missing",
 	} {
-		run(false, "dev", "build", "--capability", bad)
+		run(false, "dev", "build", "--service", bad)
 	}
 	for _, bad := range []string{
 		strings.Replace(config, "demo", "other", 1),
@@ -117,29 +115,29 @@ func TestReleaseBuildFromBootstrap(t *testing.T) {
 		strings.Replace(config, "9090", "0", 1),
 	} {
 		write("bootstrap.json", bad)
-		run(false, "dev", "build", "--capability", pair)
+		run(false, "dev", "build", "--service", pair)
 	}
 	var previous string
 	for _, env := range []string{"dev", "prod"} {
 		cfg := strings.Replace(config, "dev", env, 1)
 		cfg = strings.Replace(cfg, "cluster.local", env+".local", 1)
 		write("bootstrap.json", cfg)
-		digest := run(true, env, "build", "--capability", pair)
+		digest := run(true, env, "build", "--service", pair)
 		var r routing.Release
 		if err := json.Unmarshal([]byte(run(true, env, "validate", "--digest", digest)), &r); err != nil || len(r.Services) != 1 {
 			t.Fatal(r, err)
 		}
 		a := r.Services[0]
-		if a.Binding.DNS != "orders.demo.svc."+env+".local" || a.Binding.Port != 9090 || a.Digest == previous || a.Digest == routing.Digest([]byte(data)) {
+		if a.Binding.DNS != "orders.demo.svc."+env+".local" || a.Binding.Port != 9090 || a.Digest == previous || a.Digest != a.Binding.Digest() {
 			t.Fatal(a)
 		}
-		raw, err := os.ReadFile(filepath.Join(root, "routing", "capabilities", a.Digest))
+		raw, err := os.ReadFile(filepath.Join(root, "routing", "bindings", a.Digest))
 		if err != nil || bytes.Contains(raw, []byte("private-value")) || routing.Digest(raw) != a.Digest {
-			t.Fatal("invalid published capability", err)
+			t.Fatal("invalid published binding", err)
 		}
 		previous = a.Digest
 		write("bootstrap.json", strings.Replace(cfg, "10100", "20200", 1))
-		if got := run(true, env, "build", "--capability", pair); got != digest {
+		if got := run(true, env, "build", "--service", pair); got != digest {
 			t.Fatal("listener changed logical identity")
 		}
 	}

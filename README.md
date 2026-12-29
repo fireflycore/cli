@@ -1,6 +1,6 @@
 # Firefly CLI
 
-Firefly CLI v0.2.0 提供服务创建、项目检查、Proto 描述文件构建与版本化上传，以及 v2 路由清单的构建、审批复核和发布。升级时先阅读下方安装说明。旧版独立 descriptor 指针和发布命令已移除。
+Firefly CLI 提供服务创建、项目检查、完整 Descriptor 构建与版本化上传，以及路由审批、复核和发布。本版采用实例方法登记，使用 [release.lock](release.lock) 固定配套控制面与模板。旧版发行包不适用下列新命令。
 
 ## 安装与核验
 
@@ -21,7 +21,7 @@ Linux 和 macOS 使用 tar.gz，Windows amd64 使用 zip。先在下载目录执
 export GOWORK=off
 go test -race ./...
 bash scripts/package.sh --sources
-bash scripts/package.sh v0.2.0 "$(go env GOHOSTOS)" "$(go env GOHOSTARCH)"
+bash scripts/package.sh "$CLI_VERSION" "$(go env GOHOSTOS)" "$(go env GOHOSTARCH)"
 cd dist/firefly-control-plane
 shasum -a 256 -c *.sha256
 ```
@@ -30,11 +30,11 @@ shasum -a 256 -c *.sha256
 
 ## 创建服务
 
-`firefly create sample --module example.org/demo-api --app-id orders-app --service orders` 允许目录、Go 模块、应用和服务使用不同名称。压缩包默认使用 release.lock 中的 go-layout v0.5.0，配套生成器为 protoc-gen-gateway-manifest v0.1.0。单仓源码构建默认使用 latest，可用 `--template-version v0.5.0` 明确指定。创建命令先在临时目录将服务身份写入 `conf/bootstrap.json`，检查唯一的聚合插件与空摘要配置后才生成项目目录。旧模板会被拒绝。构建后须从可信发布配置独立下发摘要。
+`firefly create sample --module example.org/demo-api --app-id orders-app --service orders` 允许目录、Go 模块、应用和服务使用不同名称。发行版从 `release.lock` 选择配套模板。源码构建可显式指定 `--template-version`。创建命令在临时目录配置身份，拒绝依赖旧清单插件或旧启动字段的模板。
 
 ## 项目与 descriptor
 
-`firefly create` 创建服务模板。进入项目根目录后，`firefly project init` 生成 `.firefly/project.yaml`，`project info` 和 `project check` 用于检查本地项目。默认项目类型为 `service`。服务初始化优先采用显式参数，再读取启动文件的 `service.name`、`app.id`、`service.namespace`。缺少对应字段时依次回退到目录名、服务名和 `lhdht`。身份冲突和缺失字段都会显示在 `project info` 中。自动化使用 `project check`，身份冲突或字段格式错误时返回非零状态，字段缺失时给出提醒。业务服务项目不写入 `descriptor` 或 `s3` 配置块。服务侧检查 `dep/protobuf/gen/capability.json` 是否存在，完整内容校验由发布工具和 SDK 执行。
+`firefly create` 创建服务模板。进入项目根目录后，`firefly project init` 生成 `.firefly/project.yaml`，`project info` 和 `project check` 用于检查本地项目。默认项目类型为 `service`。服务初始化优先采用显式参数，再读取启动文件的 `service.name`、`app.id`、`service.namespace`。缺少对应字段时依次回退到目录名、服务名和 `lhdht`。身份冲突和缺失字段都会显示在 `project info` 中。自动化使用 `project check`，身份冲突或字段格式错误时返回非零状态，字段缺失时给出提醒。业务服务项目不写入 `descriptor` 或 `s3` 配置块。服务端注册的方法由 SDK 在进程启动时提取。
 
 ```yaml
 project:
@@ -54,45 +54,43 @@ firefly descriptor push --dry-run
 
 ## 本地构建与复核
 
-下面的 Bash 示例假定命令已加入 PATH，工作目录下的 `authz/` 和 `orders/` 各有一份目标环境的 `bootstrap.json` 和随构建交付的 `capability.json`。每组 `--capability` 用等号配对这两个路径，均相对当前目录解析，也可传绝对路径。构建不读取 Consul 凭证。授权上游使用显式纯端点能力。HTTP 映射不自动授权，未列出的内部方法不获批。
+示例使用两个服务的脱敏身份配置和协议仓产出的一份完整描述文件。`DESCRIPTOR_SHA256` 取自独立复核的发布记录。构建仅访问本地文件，服务端登记或 HTTP 注解均不会自动开放方法。
 
 ```bash
 scope=(--env dev --cluster cluster-a --namespace demo)
-a=$(firefly release build "${scope[@]}" \
-  --capability authz/bootstrap.json=authz/capability.json --capability orders/bootstrap.json=orders/capability.json \
+pb=(--descriptor demo/v1.0.0.pb --descriptor-ref s3://descriptors/demo/v1.0.0.pb \
+    --descriptor-sha256 "$DESCRIPTOR_SHA256")
+a=$(firefly release build "${scope[@]}" "${pb[@]}" \
+  --service authz/bootstrap.json --service orders/bootstrap.json \
   --allow orders=/shop.v1.Order/Read)
 firefly release validate "${scope[@]}" --digest "$a"
 firefly release diff "${scope[@]}" --digest "$a"
-b=$(firefly release build "${scope[@]}" --base "$a" \
-  --capability orders/bootstrap.json=orders/capability.json --allow orders=/shop.v1.Order/Read \
+b=$(firefly release build "${scope[@]}" "${pb[@]}" --base "$a" \
+  --service orders/bootstrap.json --allow orders=/shop.v1.Order/Read \
   --allow orders=/shop.v1.Order/Create)
 firefly release diff "${scope[@]}" --base "$a" --digest "$b"
 ```
 
-发布时核对 `app.env`、`service.namespace` 与目标范围。服务身份取自 `app.id`、`service.name`、`service.type`、`service.namespace`、`service.cluster_domain` 和 `service.port`，请提供完整生效值。协议取自构建能力。可传只含这些字段和环境的配置副本，发布包不包含应用密钥。
+身份配置提供 `app.id`、`app.env` 以及 `service` 的 `name`、`namespace`、`type`、`cluster_domain` 和 `port`。顶层 `protocol` 默认是 `grpc`，原生 HTTP 服务需显式设为 `http`。保留完整有效值，移除应用密钥。SDK 计算同一份身份摘要，无须部署注入。
 
-**部署时取对应服务的摘要。** `build` 输出整份清单的摘要。执行 `validate`，按 `services[].binding.service_name` 找到该服务，将同一项的 `capability_digest` 通过部署配置独立下发给 `sidecar_agent.capability_digest`。`capability.sha256` 只校验构建文件。更换服务身份需要重新构建发布清单，原始能力文件可复用。
-
-默认输出到 `routing/{capabilities,releases}/<sha256>`。使用 `--dir` 自定义目录。单对象上限 512 KiB。构建输出清单摘要，保留完整制品供复核与回退。输入需来自可信构建，复核时对照独立保存的绑定与摘要。重复构建只接受逐字节相同的内容。以当前已核实的清单为 `--base`，未改服务原样保留。替换某项时重新列出它的全部授权。删除服务在构建和切换时均需逐项指定 `--remove`，整组撤销均用 `--empty`。若预置的清单与当前清单相比删除了服务，切换时也必须确认完整删除列表。
+默认输出到 `routing/{bindings,releases}/<sha256>`，单对象上限 512 KiB。`build` 输出发布摘要。`validate` 复核身份规范原文、清单、获批方法签名集合和引用格式。`--base` 保留未变更服务的审批，更新协议时会重新核对所有保留的 RPC。保留完整制品及引用的版本化协议供回退。
 
 ## 外部入口审批
 
 以下示例从上文的 `a` 派生独立候选，`orders` 的内部调用仍只允许 Read。`DESCRIPTOR_SHA256` 取自已复核的版本化对象。若只开放转码，删去原生 gRPC 那一行。
 
 ```bash
-entry=$(firefly release build "${scope[@]}" --base "$a" \
-  --capability orders/bootstrap.json=orders/capability.json --allow orders=/shop.v1.Order/Read \
+entry=$(firefly release build "${scope[@]}" "${pb[@]}" --base "$a" \
+  --service orders/bootstrap.json --allow orders=/shop.v1.Order/Read \
   --expose 'orders=orders.test GRPC /shop.v1.Order/Read' \
-  --expose 'orders=orders.test GET /orders/{id} /shop.v1.Order/Read' \
-  --descriptor-ref s3://descriptors/demo/v1.0.0.pb \
-  --descriptor-sha256 "$DESCRIPTOR_SHA256")
+  --expose 'orders=orders.test GET /orders/{id} /shop.v1.Order/Read')
 firefly release validate "${scope[@]}" --digest "$entry"
 firefly release diff "${scope[@]}" --base "$a" --digest "$entry"
 ```
 
-- `--expose` 可重复。原生 HTTP 使用 `'web=web.test POST /events'`，仅允许静态路径。每项须匹配本次提供的能力。使用小写精确域名，不带端口或通配符。
-- 替换服务时重列全部内部与外部审批。仍有转码时沿用基线对象或成对指定新引用和摘要，最后一条转码撤下后自动移除引用。`diff` 按受影响服务展示对象变化。
-- 本地校验覆盖清单、能力、对象引用与摘要格式。激活和回退还要执行[双端联合预检](#双端联合预检)。生产权限、历史保护和旧代理撤权由部署侧核实。
+- `--expose` 可重复。原生 HTTP 使用 `'web=web.test POST /events'`，仅允许静态路径。转码需与协议注解匹配。使用小写精确域名，不带端口或通配符。
+- 替换服务时重列全部内部与外部审批。更改授权时提供完整协议文件，版本引用与摘要可沿用基线。`diff` 按受影响服务展示对象变化。
+- 本地校验覆盖清单、部署身份、对象引用与摘要格式。激活和回退还要执行[双端联合预检](#双端联合预检)。生产权限、历史保护和旧代理撤权由部署侧核实。
 
 ## 预置、激活和回退
 
@@ -100,9 +98,9 @@ firefly release diff "${scope[@]}" --base "$a" --digest "$entry"
 
 | 操作 | 环境变量 | 所需访问范围 |
 | --- | --- | --- |
-| stage | `FIREFLY_ROUTING_STAGE_TOKEN` | 能力和清单的读取、条件创建 |
+| stage | `FIREFLY_ROUTING_STAGE_TOKEN` | 部署身份和清单的读取、条件创建 |
 | status | `FIREFLY_ROUTING_READ_TOKEN` | 只读指针、历史和完整制品 |
-| activate、rollback | `FIREFLY_ROUTING_ACTIVATE_TOKEN` | 读取两端订阅范围内的制品、指针、历史和服务健康，事务检查相关指针，仅对目标范围写 active 和 history。转码另需对应 S3 对象的读取权限 |
+| activate、rollback | `FIREFLY_ROUTING_ACTIVATE_TOKEN` | 读取两端订阅范围内的制品、指针、历史和服务健康，事务检查相关指针，仅对目标范围写 active 和 history。使用 Descriptor 时另需对应 S3 对象的读取权限 |
 
 Consul ACL 和身份发放由部署方配置。变量分开不会自动授予或隔离权限。普通 KV 写权限无法限制为只能 CAS，需另行保护历史及制品免遭改写。例子中的 `CONSUL_ORIGIN` 由部署方提供。各条命令分步执行，在每次切换前复核差异与目标范围。
 
@@ -112,15 +110,23 @@ firefly release stage "${remote[@]}" --digest "$a"
 firefly release status "${remote[@]}"
 ```
 
+### 接续旧版 v2 生效记录
+
+切换前逐个核对两端订阅范围的 `active`、对应历史和制品。没有指针也没有历史时，按首次激活流程操作。已有本版清单时，以实际代次和修改索引更新。
+
+如果旧版非空清单仍在生效，新版会拒绝解析。先通过旧版工具核对完整基线，取得整组撤销授权并关闭流量，再用旧联合包按原范围 `release build --empty`、预置、审核差异并带 `--empty` 条件激活。核对撤销已生效，隔离旧代理，保留历史与旧制品。已是空清单时无需重复撤销。
+
+新版 `release status` 能验证同一份空清单。使用它返回的实际 `generation` 和 `modify_index` 激活新候选。不要用双零重置代次或将旧版非空清单作为回退目标。旧基线缺失、验证失败或没有整组撤销授权时停止切换。
+
 ### 双端联合预检
 
 `SIDECAR_BOOTSTRAP` 和 `GATEWAY_BOOTSTRAP` 分别指向经部署方复核的 sidecar-agent 与 api-gateway 的 bootstrap JSON。上面的样本要求两者的环境为 `dev`、集群为 `cluster-a`、数据中心为 `dc1`，均订阅 `demo`，两端均设置 `ext_authz.service_name=authz` 和 `ext_authz.service_namespace=demo`。样本中的授权应用 `authz-app` 和逻辑端口 `9091` 来自已核验的发布绑定。两端的 `ext_authz` 均不填写 `app_id` 或 `service_port`。仓库中的生产示例配置与这些样本不同。用显式 `--consul` 指定发布入口，核对其对应同一 Consul 集群。激活和回退从两份配置取得数据中心，若另传 `--datacenter` 必须一致。预置和状态查询省略此参数时使用所连接 Agent 的数据中心。
 
 1. 两端分别解析配置副本。环境、集群、数据中心、授权服务名称和命名空间必须一致。订阅范围可以不同，目标的内部和外部审批必须分别有对应的订阅方。一次切换使用一对配置，需提前核对整组部署的实际订阅范围。
-2. 新服务、能力或转码对象变更、扩大授权时，读取订阅并集内各生效清单和能力。所有转码文件从版本化 S3 引用读取，使用 AWS 默认凭证链、`AWS_REGION` 或 `AWS_DEFAULT_REGION`、`FIREFLY_S3_ENDPOINT` 和 `FIREFLY_S3_FORCE_PATH_STYLE`。每个文件最多 100 MiB，逐个核对 SHA-256。网关再读同一临时文件并检查 protobuf 依赖、方法、注解和模板。
+2. 变更获批方法签名、转码对象或扩大授权时，读取订阅并集内各生效清单和部署身份。所有描述文件从版本化 S3 引用读取，使用 AWS 默认凭证链、`AWS_REGION` 或 `AWS_DEFAULT_REGION`、`FIREFLY_S3_ENDPOINT` 和 `FIREFLY_S3_FORCE_PATH_STYLE`。每个文件最多 100 MiB，逐个核对 SHA-256。两个编译器各自重读同一临时文件并检查 protobuf 依赖、方法、注解和模板。
 3. 两个离线程序分别编译同一份输入，检查实际的 LDS、RDS、CDS 和 EDS。CLI 校验回执身份和输入摘要。子进程不继承发布凭证。转码文件独立存放，其余联合输入的 JSON 上限为 64 MiB。每次编译限时 30 秒。
-4. 新增或变更的目标和授权上游需要匹配身份、逻辑端口、摘要、TCP 和代次租约。编译后确认每组至少一个相同实例仍合格。未改服务允许空端点，读取失败、ACL 过滤等不能证明完整性的情况会阻止扩权。健康查询和指针事务之间仍有时间窗口。
-5. 同能力且只收窄审批或删除服务时，仅编译目标清单，无需对端命名空间、旧对象或健康实例。目标仍引用的能力和转码文件必须通过校验。空清单关闭整个目标范围。回退按与当前清单的实际差异执行同样的判断。
+4. 新增或变更的目标和授权上游需要匹配身份、逻辑端口、摘要、TCP 和代次租约。业务 RPC 逐方法校验实际注册和签名。编译后确认每组至少一个相同实例仍合格。未改服务允许空端点，读取失败、ACL 过滤等不能证明完整性的情况会阻止扩权。健康查询和指针事务之间仍有时间窗口。
+5. 没有引入新投递目标时，仅编译目标清单，无需对端命名空间、旧对象或健康实例。目标仍引用的部署身份和描述文件必须通过校验。空清单关闭整个目标范围。回退按与当前清单的实际差异执行同样的判断。
 
 预置只按摘要创建、回读制品。登记候选，等待 TCP 和同一运行轮次、实例代次的租约均为 passing。仅首次确认范围为空时使用下列零值。
 

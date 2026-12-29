@@ -5,14 +5,20 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 
+	"github.com/fireflycore/go-control-contract/descriptor"
 	"github.com/fireflycore/go-control-contract/preflight"
 	"github.com/fireflycore/go-control-contract/routing"
+	"google.golang.org/genproto/googleapis/api/annotations"
+	"google.golang.org/protobuf/proto"
+	pb "google.golang.org/protobuf/types/descriptorpb"
 )
 
 var scope = routing.Scope{
@@ -34,6 +40,7 @@ type memory struct {
 	fail    bool
 	lost    bool
 	offline bool
+	tags    []string
 }
 
 func (m *memory) Get(_ context.Context, key string) ([]byte, uint64, error) {
@@ -66,39 +73,38 @@ func (m *memory) Registrations(_ context.Context, service string) ([]routing.Reg
 	}
 	var out []routing.Registration
 	for key, r := range m.rows {
-		if !strings.HasPrefix(key, scope.Prefix()+"capabilities/") {
+		if !strings.HasPrefix(key, scope.Prefix()+"bindings/") {
 			continue
 		}
-		var c routing.Capability
-		if err := json.Unmarshal(r.raw, &c); err != nil || c.Binding.Service != service {
+		var b routing.Binding
+		if err := json.Unmarshal(r.raw, &b); err != nil || b.Service != service {
 			continue
 		}
-		b := c.Binding
 		out = append(out, routing.Registration{
 			Service: service,
 			Id:      "n",
 			Address: "127.0.0.1",
 			Port:    12345,
-			Tags:    []string{"cluster=a"},
+			Tags:    append([]string{"cluster=a"}, m.tags...),
 			Meta: map[string]string{
-				"app_id":            b.AppId,
-				"app_instance_id":   "n",
-				"app_name":          service,
-				"env":               "dev",
-				"namespace":         "demo",
-				"protocol":          b.Protocol,
-				"dns":               b.DNS,
-				"service_port":      fmt.Sprint(b.Port),
-				"server_port":       "12345",
-				"managed_port":      "0",
-				"weight":            "1",
-				"agent_id":          "host",
-				"agent_run_id":      "run",
-				"slot_generation":   "1",
-				"capability_digest": routing.Digest(r.raw),
-				"kernel_language":   "go",
-				"kernel_version":    "test",
-				"version":           "test",
+				"app_id":          b.AppId,
+				"app_instance_id": "n",
+				"app_name":        service,
+				"env":             "dev",
+				"namespace":       "demo",
+				"protocol":        b.Protocol,
+				"dns":             b.DNS,
+				"service_port":    fmt.Sprint(b.Port),
+				"server_port":     "12345",
+				"managed_port":    "0",
+				"weight":          "1",
+				"agent_id":        "host",
+				"agent_run_id":    "run",
+				"slot_generation": "1",
+				"binding_digest":  routing.Digest(r.raw),
+				"kernel_language": "go",
+				"kernel_version":  "test",
+				"version":         "test",
 			},
 			Checks: []routing.Check{
 				{
@@ -175,37 +181,53 @@ func (m *memory) Commit(_ context.Context, key, history string, index uint64, da
 	return nil
 }
 
-func fixture(t *testing.T, name string) Source {
+func fixture(t *testing.T, name string) string {
 	t.Helper()
-	c := routing.BuildCapability{
-		Version:  2,
-		Protocol: "grpc",
-		Methods: []routing.Method{
-			{FullMethod: "/pkg.Orders/Read"},
-			{FullMethod: "/pkg.Orders/Create"},
-		},
-		HTTPRoutes: []routing.HTTPRoute{},
+	config := filepath.Join(t.TempDir(), name+".json")
+	data := fmt.Sprintf(`{"app":{"id":%q,"env":"dev"},"service":{"name":%q,"namespace":"demo","type":"svc","cluster_domain":"cluster.local","port":9090}}`, name, name)
+	if err := os.WriteFile(config, []byte(data), 0600); err != nil {
+		t.Fatal(err)
 	}
-	raw, err := c.Marshal()
+	return config
+}
+
+// testDescriptor 提供完整协议，模拟发布预检重新读取同一个版本化 S3 对象。
+func testDescriptor(t *testing.T, in *Input) []byte {
+	t.Helper()
+	opts := &pb.MethodOptions{}
+	proto.SetExtension(opts, annotations.E_Http, &annotations.HttpRule{Pattern: &annotations.HttpRule_Get{Get: "/orders/{id}"}})
+	s := &pb.ServiceDescriptorProto{Name: proto.String("Orders")}
+	for _, name := range []string{"Read", "Create"} {
+		m := &pb.MethodDescriptorProto{Name: proto.String(name), InputType: proto.String(".pkg.Payload"), OutputType: proto.String(".pkg.Payload")}
+		if name == "Read" {
+			m.Options = opts
+		}
+		s.Method = append(s.Method, m)
+	}
+	file := &pb.FileDescriptorProto{
+		Name:        proto.String("orders.proto"),
+		Package:     proto.String("pkg"),
+		Syntax:      proto.String("proto3"),
+		MessageType: []*pb.DescriptorProto{{Name: proto.String("Payload"), Field: []*pb.FieldDescriptorProto{{Name: proto.String("id"), Number: proto.Int32(1), Type: pb.FieldDescriptorProto_TYPE_STRING.Enum()}}}},
+		Service:     []*pb.ServiceDescriptorProto{s},
+	}
+	data, err := proto.Marshal(&pb.FileDescriptorSet{File: []*pb.FileDescriptorProto{file}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(t.TempDir(), name)
-	if err = os.WriteFile(path, raw, 0600); err != nil {
+	in.DescriptorPath = filepath.Join(t.TempDir(), "demo.pb")
+	if err = os.WriteFile(in.DescriptorPath, data, 0600); err != nil {
 		t.Fatal(err)
 	}
-	config := path + ".bootstrap.json"
-	data := fmt.Sprintf(`{"app":{"id":%q,"env":"dev"},"service":{"name":%q,"namespace":"demo","type":"svc","cluster_domain":"cluster.local","port":9090}}`, name, name)
-	if err = os.WriteFile(config, []byte(data), 0600); err != nil {
-		t.Fatal(err)
-	}
-	return Source{
-		Bootstrap:  config,
-		Capability: path,
-	}
+	in.DescriptorRef = "s3://artifacts/demo/v1.0.0.pb"
+	in.DescriptorSHA256 = routing.Digest(data)
+	return data
 }
 func build(t *testing.T, in Input) string {
 	t.Helper()
+	if !in.Empty && in.DescriptorRef == "" {
+		testDescriptor(t, &in)
+	}
 	d, err := Build(in)
 	if err != nil {
 		t.Fatal(err)
@@ -227,10 +249,30 @@ func staged(t *testing.T) (Publisher, *memory, string, string, string) {
 	dir := t.TempDir()
 	file := fixture(t, "orders")
 	in := Input{
-		Scope:        scope,
-		Dir:          dir,
-		Capabilities: []Source{file, fixture(t, "authz")},
-		Allow:        []string{"orders=/pkg.Orders/Read"},
+		Scope:    scope,
+		Dir:      dir,
+		Services: []string{file, fixture(t, "authz")},
+		Allow:    []string{"orders=/pkg.Orders/Read"},
+	}
+	data := testDescriptor(t, &in)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" || r.URL.Path != "/artifacts/demo/v1.0.0.pb" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write(data)
+	}))
+	t.Cleanup(server.Close)
+	t.Setenv("AWS_ACCESS_KEY_ID", "fixture")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "fixture")
+	t.Setenv("FIREFLY_S3_ENDPOINT", server.URL)
+	t.Setenv("FIREFLY_S3_FORCE_PATH_STYLE", "true")
+	index, err := descriptor.Read(in.DescriptorPath, in.DescriptorSHA256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for path, method := range index {
+		m.tags = append(m.tags, routing.RPC{Path: path, Signature: method.Signature}.Tag())
 	}
 	a := build(t, in)
 	in.Allow = append(in.Allow, "orders=/pkg.Orders/Create")
@@ -255,18 +297,18 @@ func TestBuildValidateAndDiff(t *testing.T) {
 	path := fixture(t, "orders")
 	other := fixture(t, "other")
 	in := Input{
-		Scope:        scope,
-		Dir:          t.TempDir(),
-		Capabilities: []Source{path, other},
-		Allow:        []string{"orders=/pkg.Orders/Read"},
+		Scope:    scope,
+		Dir:      t.TempDir(),
+		Services: []string{path, other},
+		Allow:    []string{"orders=/pkg.Orders/Read"},
 	}
 	first := build(t, in)
-	in.Capabilities = []Source{other, path}
+	in.Services = []string{other, path}
 	if first != build(t, in) {
 		t.Fatal("order changed digest")
 	}
 	in.Base = first
-	in.Capabilities = []Source{path}
+	in.Services = []string{path}
 	in.Allow = nil
 	second := build(t, in)
 	old, err := Load(in.Dir, scope, first)
@@ -281,7 +323,7 @@ func TestBuildValidateAndDiff(t *testing.T) {
 	if len(now.Release.Services) != 2 || len(ch) != 1 || ch[0].Service != "orders" || len(ch[0].After.InternalMethods) != 0 || len(ch[0].Before.InternalMethods) != 1 {
 		t.Fatal(ch)
 	}
-	in.Capabilities = nil
+	in.Services = nil
 	in.Remove = []string{"other"}
 	third := build(t, in)
 	now, err = Load(in.Dir, scope, third)
@@ -296,18 +338,18 @@ func TestBuildValidateAndDiff(t *testing.T) {
 		t.Fatal("wrong scope")
 	}
 	for _, bad := range []Input{
-		{Capabilities: []Source{path, path}},
+		{Services: []string{path, path}},
 		{
-			Capabilities: []Source{path},
-			Allow:        []string{"orders=/pkg.Orders/Delete"},
+			Services: []string{path},
+			Allow:    []string{"orders=/pkg.Orders/Delete"},
 		},
 		{
-			Capabilities: []Source{path},
-			Allow:        []string{"orders=/pkg.Orders/Read", "orders=/pkg.Orders/Read"},
+			Services: []string{path},
+			Allow:    []string{"orders=/pkg.Orders/Read", "orders=/pkg.Orders/Read"},
 		},
 		{
-			Capabilities: []Source{path},
-			Empty:        true,
+			Services: []string{path},
+			Empty:    true,
 		},
 		{
 			Remove: []string{"absent"},
@@ -325,12 +367,13 @@ func TestBuildValidateAndDiff(t *testing.T) {
 	} {
 		bad.Dir = in.Dir
 		bad.Scope = scope
+		testDescriptor(t, &bad)
 		if _, err = Build(bad); err == nil {
 			t.Fatal("invalid build", bad)
 		}
 	}
-	capPath := filepath.Join(in.Dir, "capabilities", now.Release.Services[0].Digest)
-	if err = os.WriteFile(capPath, []byte("{}"), 0600); err != nil {
+	bindingPath := filepath.Join(in.Dir, "bindings", now.Release.Services[0].Digest)
+	if err = os.WriteFile(bindingPath, []byte("{}"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	m := &memory{rows: map[string]record{}}
@@ -343,11 +386,53 @@ func TestBuildValidateAndDiff(t *testing.T) {
 		t.Fatal("partial stage", err)
 	}
 	if _, err = Build(Input{
-		Dir:          in.Dir,
-		Scope:        scope,
-		Capabilities: []Source{path},
+		Dir:      in.Dir,
+		Scope:    scope,
+		Services: []string{path},
 	}); err == nil {
 		t.Fatal("overwrote corrupt immutable file")
+	}
+}
+
+// 旧版联合包可在停流后撤销整个范围。新版本只能从已核验的空清单继续推进代次。
+func TestActivateAfterWithdrawal(t *testing.T) {
+	ctx := t.Context()
+	p, m, candidate, _, empty := staged(t)
+	// CLI v0.2.0 在 dev/a/demo 上使用 --empty 生成的规范字节。
+	const withdrawn = `{"version":2,"scope":{"env":"dev","cluster":"a","namespace":"demo"},"services":[]}`
+	if empty != routing.Digest([]byte(withdrawn)) {
+		t.Fatal("withdrawal encoding changed")
+	}
+	m.offline = true
+	base, err := p.Activate(ctx, Request{Digest: empty, Empty: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.offline = false
+	if _, err = p.Activate(ctx, Request{Digest: candidate}); err == nil || m.commits != 1 {
+		t.Fatal("accepted zero generation after withdrawal")
+	}
+	next, err := p.Activate(ctx, Request{Digest: candidate, Generation: base.Generation, Index: base.Index})
+	if err != nil || next.Generation != base.Generation+1 || next.Index <= base.Index {
+		t.Fatal(next, err)
+	}
+	row := m.rows[scope.Prefix()+history(base.Generation)]
+	previous, err := routing.ParseActive(row.raw)
+	if err != nil || previous != base.Active || row.index != base.Index {
+		t.Fatal("withdrawal history changed", previous, err)
+	}
+}
+
+func TestEmptyRejectsDescriptorChanges(t *testing.T) {
+	for _, in := range []Input{
+		{DescriptorPath: "demo.pb"},
+		{DescriptorRef: "s3://artifacts/demo/v1.0.0.pb"},
+		{DescriptorSHA256: routing.Digest([]byte("demo"))},
+	} {
+		in.Dir, in.Scope, in.Empty = t.TempDir(), scope, true
+		if _, err := Build(in); err == nil {
+			t.Fatal("ignored descriptor change during withdrawal")
+		}
 	}
 }
 
@@ -417,7 +502,7 @@ func TestLostResponseAndExplicitRollback(t *testing.T) {
 			t.Fatal("unexpected commit", bad)
 		}
 	}
-	// 同一能力版本仅撤销部分方法
+	// 同一部署身份仅撤销部分方法
 	m.offline = true
 	third, err := p.Activate(ctx, Request{
 		Digest:     a,
@@ -470,7 +555,7 @@ func TestConcurrentActivation(t *testing.T) {
 }
 
 func TestCorruptObjectAndHistory(t *testing.T) {
-	for _, kind := range []string{"capabilities/", "releases/", "history/1", "active"} {
+	for _, kind := range []string{"bindings/", "releases/", "history/1", "active"} {
 		t.Run(kind, func(t *testing.T) {
 			p, m, a, b, _ := staged(t)
 			s, err := p.Activate(t.Context(), Request{Digest: a})
@@ -504,11 +589,11 @@ func TestExternalDiffAndActivation(t *testing.T) {
 		t.Fatal(err)
 	}
 	in := Input{
-		Dir:          t.TempDir(),
-		Scope:        scope,
-		Capabilities: []Source{fixture(t, "orders"), fixture(t, "authz")},
-		Allow:        []string{"orders=/pkg.Orders/Read"},
-		Expose:       []string{"orders=api.example GRPC /pkg.Orders/Create"},
+		Dir:      t.TempDir(),
+		Scope:    scope,
+		Services: []string{fixture(t, "orders"), fixture(t, "authz")},
+		Allow:    []string{"orders=/pkg.Orders/Read"},
+		Expose:   []string{"orders=api.example GRPC /pkg.Orders/Create"},
 	}
 	grant := build(t, in)
 	if err = p.Stage(t.Context(), in.Dir, grant); err != nil {
@@ -540,7 +625,7 @@ func TestExternalDiffAndActivation(t *testing.T) {
 		t.Fatal("withdrawal requires healthy instance", err)
 	}
 	in.Base = grant
-	in.Capabilities = nil
+	in.Services = nil
 	in.Allow = nil
 	if _, err = Build(in); err == nil {
 		t.Fatal("changed unchanged service")
@@ -552,24 +637,18 @@ func TestExternalDiffAndActivation(t *testing.T) {
 }
 func TestDescriptorChangesAreReviewable(t *testing.T) {
 	in := Input{
-		Dir:          t.TempDir(),
-		Scope:        scope,
-		Capabilities: []Source{fixture(t, "orders")},
-		Expose:       []string{"orders=api.example GET /orders/{id} /pkg.Orders/Read"},
-	}
-	data, _ := os.ReadFile(in.Capabilities[0].Capability)
-	data = []byte(strings.Replace(string(data), `"http_routes":[]`, `"http_routes":[{"http_method":"GET","path":"/orders/{id}","full_method":"/pkg.Orders/Read"}]`, 1))
-	if err := os.WriteFile(in.Capabilities[0].Capability, data, 0600); err != nil {
-		t.Fatal(err)
+		Dir:      t.TempDir(),
+		Scope:    scope,
+		Services: []string{fixture(t, "orders")},
+		Expose:   []string{"orders=api.example GET /orders/{id} /pkg.Orders/Read"},
 	}
 	if _, err := Build(in); err == nil {
 		t.Fatal("missing descriptor")
 	}
-	in.DescriptorRef = "s3://artifacts/demo/v1.0.0.pb"
-	in.DescriptorSHA256 = routing.Digest(data)
+	testDescriptor(t, &in)
 	before := build(t, in)
 	in.Base = before
-	in.Capabilities = nil
+	in.Services = nil
 	in.Expose = nil
 	in.DescriptorRef = "s3://artifacts/demo/v1.0.1.pb"
 	after := build(t, in)
@@ -578,5 +657,25 @@ func TestDescriptorChangesAreReviewable(t *testing.T) {
 	diff := Diff(a.Release, b.Release)
 	if len(diff) != 1 || diff[0].Descriptor.Ref == diff[0].PreviousDescriptor.Ref {
 		t.Fatal(diff)
+	}
+}
+
+func TestNativeHTTPBindingDoesNotNeedDescriptor(t *testing.T) {
+	path := fixture(t, "web")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(path, append([]byte(`{"protocol":"http",`), data[1:]...), 0600); err != nil {
+		t.Fatal(err)
+	}
+	in := Input{Scope: scope, Dir: t.TempDir(), Services: []string{path}, Expose: []string{"web=web.test POST /events"}}
+	digest, err := Build(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := Load(in.Dir, in.Scope, digest)
+	if err != nil || b.Release.Descriptor != nil || b.Release.Services[0].Binding.Protocol != "http" {
+		t.Fatal(err, b.Release)
 	}
 }

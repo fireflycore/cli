@@ -705,12 +705,7 @@ func Check(root string) ([]CheckResult, *Config, *Resolved) {
 		checkFile(root, "buf.yaml", "buf.yaml exists", "buf.yaml missing", add)
 	} else {
 		checkFile(root, "buf.gen.yaml", "buf.gen.yaml exists", "buf.gen.yaml missing", add)
-		manifest := filepath.Join(root, "dep", "protobuf", "gen", "capability.json")
-		if _, err := os.Stat(manifest); err != nil {
-			add("capability", CheckWarn, "capability.json not found")
-		} else {
-			add("capability", CheckOK, manifest)
-		}
+
 	}
 
 	resolved, err := cfg.Resolve(root, path)

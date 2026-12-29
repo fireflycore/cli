@@ -276,7 +276,7 @@ func rewriteGoProject(root string, opts CreateOptions, version string) error {
 	}); err != nil {
 		return err
 	}
-	if err = checkCapabilityTemplate(root); err != nil {
+	if err = checkRegistrationTemplate(root); err != nil {
 		return err
 	}
 	// 用项目专属 README 覆盖模板 README。
@@ -304,7 +304,7 @@ make build
 make test
 %s
 
-启动前配置服务依赖与验签公钥。发布时使用 --capability conf/bootstrap.json=dep/protobuf/gen/capability.json。将发布清单中本服务的 capability_digest 独立下发到 conf/bootstrap.json 的 sidecar_agent.capability_digest，再执行 make run。
+启动前配置服务依赖与验签公钥。协议由 Proto 仓统一发布。服务启动时自动登记已注册的 gRPC 方法。
 `, opts.Name, opts.Language, version, opts.Module, "```bash", "```")
 	return os.WriteFile(filepath.Join(root, "README.md"), []byte(content), 0644)
 }
@@ -360,8 +360,8 @@ func parseVersion(version string) [3]int {
 	return result
 }
 
-// checkCapabilityTemplate 验证模板的发布配置与聚合策略，不改写插件参数。
-func checkCapabilityTemplate(root string) error {
+// checkRegistrationTemplate 验证服务身份，避免从旧模板创建仍依赖清单的项目。
+func checkRegistrationTemplate(root string) error {
 	var cfg struct {
 		// 只读取服务绑定所需的应用字段。
 		App struct {
@@ -371,10 +371,7 @@ func checkCapabilityTemplate(root string) error {
 		// 用于生成内部域名和逻辑端口的服务身份。
 		Service routing.ServiceIdentity `json:"service"`
 		// 本机代理的部署配置。
-		Sidecar struct {
-			// 模板只预留摘要，具体值由部署方下发。
-			Digest *string `json:"capability_digest"`
-		} `json:"sidecar_agent"`
+		Sidecar map[string]json.RawMessage `json:"sidecar_agent"`
 	}
 	config, err := os.ReadFile(filepath.Join(root, "conf", "bootstrap.json"))
 	if err != nil {
@@ -383,8 +380,8 @@ func checkCapabilityTemplate(root string) error {
 	if err = json.Unmarshal(config, &cfg); err != nil {
 		return err
 	}
-	if cfg.Sidecar.Digest == nil || *cfg.Sidecar.Digest != "" {
-		return fmt.Errorf("template requires empty sidecar_agent.capability_digest")
+	if cfg.Sidecar == nil || cfg.Sidecar["capability_digest"] != nil || cfg.Sidecar["capability_path"] != nil {
+		return fmt.Errorf("expected sidecar_agent without capability files")
 	}
 	if !cfg.Service.Binding(cfg.App.Id, "grpc").Valid() {
 		return fmt.Errorf("invalid service configuration in bootstrap.json")
@@ -394,46 +391,19 @@ func checkCapabilityTemplate(root string) error {
 		return err
 	}
 	var doc struct {
-		// 各生成插件的配置，仅检查能力生成器。
+		// 各生成插件的配置，拒绝旧的清单生成器。
 		Plugins []struct {
 			// 本地插件的可执行文件名。
 			Local string `yaml:"local"`
-			// 能力生成器需要聚合全部输入。
-			Strategy string `yaml:"strategy"`
-			// Buf 支持单个参数和参数列表两种写法。
-			Options yaml.Node `yaml:"opt"`
 		} `yaml:"plugins"`
 	}
 	if err = yaml.Unmarshal(data, &doc); err != nil {
 		return err
 	}
-	count := 0
 	for _, plugin := range doc.Plugins {
-		if plugin.Local != "protoc-gen-gateway-manifest" {
-			continue
+		if plugin.Local == "protoc-gen-gateway-manifest" {
+			return fmt.Errorf("obsolete manifest generator in template")
 		}
-		count++
-		if plugin.Strategy != "all" {
-			return fmt.Errorf("capability generator requires strategy: all")
-		}
-		var options []string
-		if plugin.Options.Kind == yaml.ScalarNode {
-			options = []string{plugin.Options.Value}
-		} else if plugin.Options.Kind != 0 {
-			if err = plugin.Options.Decode(&options); err != nil {
-				return err
-			}
-		}
-		for _, opt := range strings.Split(strings.Join(options, ","), ",") {
-			key, _, _ := strings.Cut(opt, "=")
-			switch strings.TrimSpace(key) {
-			case "app_id", "service_name", "protocol", "dns", "logical_port":
-				return fmt.Errorf("remove deployment option %q from capability generator", key)
-			}
-		}
-	}
-	if count != 1 {
-		return fmt.Errorf("template requires exactly one capability generator")
 	}
 	return nil
 }

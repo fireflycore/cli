@@ -26,11 +26,9 @@ jobs:
         run: |
           set -euo pipefail
           git merge-base --is-ancestor HEAD origin/main
-          for repo in go-layout protoc-gen-gateway-manifest; do
-            version=$(awk -v repo="$repo" '$1 == repo { print $2 }' release.lock)
-            [[ $version =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-            git ls-remote --exit-code --tags "https://github.com/fireflycore/$repo.git" "refs/tags/$version"
-          done
+          version=$(awk '$1 == "go-layout" { print $2 }' release.lock)
+          [[ $version =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          git ls-remote --exit-code --tags https://github.com/fireflycore/go-layout.git "refs/tags/$version"
           go test -mod=readonly -race ./...
       - name: Build standalone archives only
         working-directory: cli

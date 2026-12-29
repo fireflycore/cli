@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"github.com/fireflycore/cli/internal/release"
 	"github.com/fireflycore/go-control-contract/routing"
@@ -69,13 +68,14 @@ func NewReleaseCommand(runtime Runtime) *cobra.Command {
 		switch name {
 		case "build":
 			cmd.Short = "Build an immutable local release, preserving unchanged base services"
-			f.StringArrayVar(&sources, "capability", nil, "bootstrap.json=capability.json for each new or replaced service (repeatable)")
+			f.StringArrayVar(&sources, "service", nil, "deployment identity JSON for each new or replaced service (repeatable)")
+			f.StringVar(&in.DescriptorPath, "descriptor", "", "complete namespace FileDescriptorSet")
 			f.StringArrayVar(&in.Allow, "allow", nil, "service=/package.Service/Method (repeatable)")
 			f.StringArrayVar(&in.Expose, "expose", nil, "service=host GRPC /pkg.Service/Method or service=host VERB /path [FullMethod] (repeatable)")
 			f.StringVar(&in.DescriptorRef, "descriptor-ref", "", "versioned s3://bucket/namespace/version.pb")
 			f.StringVar(&in.DescriptorSHA256, "descriptor-sha256", "", "reviewed descriptor SHA-256")
 		case "validate":
-			cmd.Short = "Verify the local release and all referenced capabilities"
+			cmd.Short = "Verify the local release and all referenced deployment identities"
 		case "diff":
 			cmd.Short = "Show changed bindings, digests and exact method grants"
 		case "stage":
@@ -116,16 +116,12 @@ func NewReleaseCommand(runtime Runtime) *cobra.Command {
 			if name == "build" {
 				in.Empty = req.Empty
 				in.Remove = req.Remove
-				in.Capabilities = nil
-				for _, pair := range sources {
-					config, file, ok := strings.Cut(pair, "=")
-					if !ok || config == "" || file == "" {
-						return errors.New("expected --capability bootstrap.json=capability.json")
-					}
-					in.Capabilities = append(in.Capabilities, release.Source{
-						Bootstrap:  local(config),
-						Capability: local(file),
-					})
+				in.Services = nil
+				for _, path := range sources {
+					in.Services = append(in.Services, local(path))
+				}
+				if in.DescriptorPath != "" {
+					in.DescriptorPath = local(in.DescriptorPath)
 				}
 				digest, err := release.Build(in)
 				if err != nil {
