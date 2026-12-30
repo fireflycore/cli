@@ -21,6 +21,9 @@ func TestCreateBindsModuleAndServiceSeparately(t *testing.T) {
 		"buf.gen.yaml": `plugins:
   - remote: buf.build/grpc/go
     opt: paths=source_relative
+  - local: protoc-gen-gateway-manifest
+    out: dep/protobuf/gen
+    opt: paths=source_relative,include_package_prefix=acme.demo.
     # 保留模板注释
 managed:
   override:

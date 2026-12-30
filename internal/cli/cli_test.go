@@ -236,8 +236,8 @@ func fakeBuf(t *testing.T, root string) string {
 	return path
 }
 
-func TestDescriptorCurrentRetired(t *testing.T) {
-	for _, args := range [][]string{{"descriptor", "publish"}, {"descriptor", "push", "--current-key", "other"}} {
+func TestDescriptorRejectsCustomRouting(t *testing.T) {
+	for _, args := range [][]string{{"descriptor", "publish", "--routing-config", "bad"}, {"descriptor", "push", "--current-key", "other"}} {
 		var out bytes.Buffer
 		if err := Execute(t.Context(), Runtime{
 			WorkDir: t.TempDir(),

@@ -1,13 +1,13 @@
 # Firefly CLI
 
-Firefly CLI 提供服务创建、项目检查、完整 Descriptor 构建与版本化上传，以及路由审批、复核和发布。本版采用实例方法登记，使用 [release.lock](release.lock) 固定配套控制面与模板。旧版发行包不适用下列新命令。
+Firefly CLI 提供服务创建、项目检查、完整 Descriptor 构建与版本化上传，以及 Consul 协议指针更新。本版采用实例方法登记，使用 [release.lock](release.lock) 固定配套控制面与模板。旧版发行包不适用下列新命令。
 
 ## 安装与核验
 
 | 使用场景 | 获取方式 | 能力 |
 | --- | --- | --- |
 | 创建项目、构建制品与预置 | [CLI 发行页](https://github.com/fireflycore/cli/releases) 的 `cli-v…` 压缩包 | 包含 `firefly`。可使用 `create`、`project`、`descriptor` 及 `release build/validate/diff/stage/status` |
-| 激活与回退 | 从三个同级仓库构建的 `firefly-control-plane-v…` 联合包 | 额外包含两个控制面的预检程序。只有同批构建的联合包能执行 `release activate/rollback` |
+| 兼容范围的激活与回退 | 从三个同级仓库构建的 `firefly-control-plane-v…` 联合包 | 额外包含两个控制面的预检程序。只有同批构建的联合包能执行 `release activate/rollback` |
 
 公开工作流只构建单程序版。它在五个平台的包全部解压、校验成功后上传压缩包与同名 `.sha256` 文件。单程序版及直接 `go install` 的构建均未绑定预检程序，即使复制两个程序到同一目录也不能切换路由。
 
@@ -34,7 +34,7 @@ shasum -a 256 -c *.sha256
 
 ## 项目与 descriptor
 
-`firefly create` 创建服务模板。进入项目根目录后，`firefly project init` 生成 `.firefly/project.yaml`，`project info` 和 `project check` 用于检查本地项目。默认项目类型为 `service`。服务初始化优先采用显式参数，再读取启动文件的 `service.name`、`app.id`、`service.namespace`。缺少对应字段时依次回退到目录名、服务名和 `lhdht`。身份冲突和缺失字段都会显示在 `project info` 中。自动化使用 `project check`，身份冲突或字段格式错误时返回非零状态，字段缺失时给出提醒。业务服务项目不写入 `descriptor` 或 `s3` 配置块。服务端注册的方法由 SDK 在进程启动时提取。
+`firefly create` 创建服务模板。进入项目根目录后，`firefly project init` 生成 `.firefly/project.yaml`，`project info` 和 `project check` 用于检查本地项目。默认项目类型为 `service`。服务初始化优先采用显式参数，再读取启动文件的 `service.name`、`app.id`、`service.namespace`。缺少对应字段时依次回退到目录名、服务名和 `lhdht`。身份冲突和缺失字段都会显示在 `project info` 中。自动化使用 `project check`，身份冲突或字段格式错误时返回非零状态，字段缺失时给出提醒。业务服务项目不写入 `descriptor` 或 `s3` 配置块。服务的清单插件按 Proto 包范围生成同包 Go 代码。SDK 只登记服务端实际注册的方法。
 
 ```yaml
 project:
@@ -44,13 +44,28 @@ project:
 项目类型不要写成 `proto_repo`。`proto.repo` 的值也可用作模板变量 `proto_repo`，这里的 `proto_repo` 是来源元数据字段，不是 project type。`descriptor build/push` 都要求当前项目为 `project.type: proto`。
 
 ```bash
-firefly project init --type proto --namespace demo --proto-version v1.0.0 \
+firefly project init --type proto --namespace demo --proto-version v0.0.1 \
   --proto-repo example/proto --proto-source . --s3-bucket descriptors
 firefly descriptor build
 firefly descriptor push --dry-run
 ```
 
-确认预览的引用和 SHA-256 后，用独立的构建身份运行 `firefly descriptor push`。默认本地文件为 `dep/protobuf/gen/demo/v1.0.0.pb`，远端键为 `demo/v1.0.0.pb`。桶和存储端点按命令行参数、`FIREFLY_S3_BUCKET` 或 `FIREFLY_S3_ENDPOINT`、项目配置的顺序取值。凭证可用 AWS SDK 默认链或 STS。上传附带 `If-None-Match: *` 和 SHA-256，需验证目标存储支持条件创建及校验和。已有对象应单独比对，禁止覆盖。旧的 `descriptor publish`、current 副本和独立 Consul 指针已移除。旧项目中的 current 模板和 descriptor Consul 设置不再参与解析，应在迁移时移除。
+确认预览的引用和 SHA-256 后，用独立的构建身份运行 `firefly descriptor push`。默认本地文件为 `dep/protobuf/gen/demo/v0.0.1.pb`，远端键为 `demo/v0.0.1.pb`。桶和存储端点按命令行参数、`FIREFLY_S3_BUCKET` 或 `FIREFLY_S3_ENDPOINT`、项目配置的顺序取值。凭证可用 AWS SDK 默认链或 STS。上传附带 `If-None-Match: *` 和 SHA-256，需验证目标存储支持条件创建及校验和。已有对象应单独比对，禁止覆盖。需要同时更新 Consul 协议引用时使用下方发布命令。
+
+## 发布转码协议
+
+新命名空间从 `v0.0.1` 开始，后续只将末位加一。已有命名空间沿用当前主次版本，例如 `v0.2.16` 的下一版为 `v0.2.17`。版本必须带 `v` 前缀，三段数字均不含前导零，不使用预发布或构建后缀。离线预览校验版本格式，实际发布在上传前读取 Consul 核对版本顺序。
+
+```bash
+firefly descriptor publish --dry-run
+firefly descriptor publish --consul "$CONSUL_HTTP_ADDR"
+# 已上传同一份不可变文件时使用
+firefly descriptor publish --consul "$CONSUL_HTTP_ADDR" --existing
+```
+
+`publish` 检查协议，回读 MinIO 并校验原始摘要，通过 CAS 更新 `{namespace}/api-gateway/descriptor/current`。Consul 地址支持 HTTP 和 HTTPS，可通过 `CONSUL_HTTP_TOKEN` 提供令牌。不会写入可变对象副本或业务路由。已有同版本、同摘要的引用无需重复写入。上传前再次核对目标、版本和文件摘要。预览后文件或目标发生变化时，命令会在写入 MinIO 前退出，可以修正后重试同一版本。
+
+自动范围由业务进程登记服务身份、gRPC 方法和 HTTP 映射，访问授权统一由 Authz 判断。以下 `release` 命令只适用于继续使用 v2 审批清单的兼容范围。
 
 ## 本地构建与复核
 
@@ -94,7 +109,7 @@ firefly release diff "${scope[@]}" --base "$a" --digest "$entry"
 
 ## 预置、激活和回退
 
-所有远端命令都要用 `--consul` 显式指定 HTTP 或 HTTPS 地址，例如 `http://consul.internal:8500`。目标根键为 `firefly/routing/v2/{env}/{cluster}/{namespace}/`。
+下方 `release` 远端命令用 `--consul` 显式指定 HTTP 或 HTTPS 地址，例如 `http://consul.internal:8500`。目标根键为 `firefly/routing/v2/{env}/{cluster}/{namespace}/`。
 
 角色令牌可选。未设置或仅含空白时，CLI 省略 `X-Consul-Token`，由 Consul 按服务端配置决定权限。各命令只读取下表对应的变量，不使用 `CONSUL_HTTP_TOKEN`、其他角色的令牌或实例登记凭证。HTTP 会明文传输请求内容和已配置的令牌，携带令牌或跨不可信网络时建议使用 HTTPS。
 

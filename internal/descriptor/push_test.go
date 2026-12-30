@@ -52,6 +52,10 @@ func TestPushOnlyVersionedDescriptor(t *testing.T) {
 	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", filepath.Join(root, "credentials"))
 	t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "GET" && r.URL.Path == "/example/lhdht/v0.0.1.pb" {
+			_, _ = w.Write([]byte("descriptor"))
+			return
+		}
 		raw, err := io.ReadAll(r.Body)
 		if err != nil || string(raw) != "descriptor" || r.Method != "PUT" || r.URL.Path != "/example/lhdht/v0.0.1.pb" || r.Header.Get("If-None-Match") != "*" || r.Header.Get("X-Amz-Checksum-Sha256") == "" {
 			t.Error("unexpected upload", r.Method, r.URL.Path, err)
@@ -71,6 +75,10 @@ func TestPushOnlyVersionedDescriptor(t *testing.T) {
 	result, err := Push(t.Context(), opts)
 	if err != nil || result.VersionedRef != "s3://example/lhdht/v0.0.1.pb" || result.Size != 10 {
 		t.Fatal(result, err)
+	}
+	t.Setenv("FIREFLY_S3_ENDPOINT", "http://127.0.0.1:1")
+	if err = result.ReadBack(t.Context(), opts, filepath.Join(root, "again.pb")); err != nil {
+		t.Fatal(err)
 	}
 	opts.Key = "lhdht/current.pb"
 	if _, err = Push(t.Context(), opts); err == nil {

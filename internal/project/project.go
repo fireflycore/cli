@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/fireflycore/cli/internal/fsutil"
+	"github.com/fireflycore/go-control-contract/routing"
 	"gopkg.in/yaml.v3"
 )
 
@@ -33,7 +34,7 @@ const (
 	// DefaultProtoSource 是 proto 项目默认 Buf build 来源。
 	DefaultProtoSource = "."
 	// DefaultProtoVersion 是 proto 项目默认 descriptor 发布版本。
-	DefaultProtoVersion = "v0.0.1"
+	DefaultProtoVersion = routing.FirstDescriptorVersion
 	// DefaultBootstrapFile 是默认启动配置路径。
 	DefaultBootstrapFile = "conf/bootstrap.json"
 	// DefaultBootstrapVersionPath 是默认版本字段路径，对应 bootstrapConf.app.version。
@@ -467,6 +468,9 @@ func (cfg *Config) Validate() error {
 		if !cfg.Bootstrap.IsZero() {
 			return fmt.Errorf("proto project must not define bootstrap config; proto.version is the descriptor release version")
 		}
+		if !routing.ValidDescriptorVersion(cfg.Proto.Version) {
+			return fmt.Errorf("invalid descriptor version %q: expected vX.Y.Z starting at %s", cfg.Proto.Version, DefaultProtoVersion)
+		}
 		if err := validateProtoTemplates(cfg); err != nil {
 			return err
 		}
@@ -520,7 +524,7 @@ func (cfg *Config) ResolveWithVersion(root, configPath, versionOverride string) 
 	}
 
 	version := firstNonEmpty(versionOverride, cfg.Proto.Version)
-	if !validVersion(version) || strings.EqualFold(version, "current") {
+	if !routing.ValidDescriptorVersion(version) {
 		return nil, fmt.Errorf("invalid descriptor version %q", version)
 	}
 	resolved.Version = version
@@ -920,9 +924,4 @@ func hasCredentials(profile string) bool {
 		}
 	}
 	return false
-}
-
-// validVersion 验证可用于不可变对象路径的版本标识。
-func validVersion(v string) bool {
-	return v != "" && v != "." && v != ".." && !strings.ContainsAny(v, "/\\?#% \t\r\n")
 }

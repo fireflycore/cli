@@ -333,6 +333,7 @@ func NewDescriptorCommand(runtime Runtime) *cobra.Command {
 	}
 	cmd.AddCommand(NewDescriptorBuildCommand(runtime))
 	cmd.AddCommand(NewDescriptorPushCommand(runtime))
+	cmd.AddCommand(newDescriptorPublishCommand(runtime))
 	return cmd
 }
 

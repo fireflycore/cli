@@ -243,3 +243,30 @@ func (e entry) registration() routing.Registration {
 		Checks:  e.Checks,
 	}
 }
+
+// PutDescriptor 仅更新命名空间协议指针。并发更新时保留先成功的一方。
+func (c *Consul) PutDescriptor(ctx context.Context, doc routing.DescriptorCurrent, index uint64) error {
+	data, err := json.Marshal(doc)
+	if err != nil {
+		return err
+	}
+	if _, err = routing.ParseDescriptorCurrent(data, doc.Namespace); err != nil {
+		return err
+	}
+	key := routing.DescriptorKey(doc.Namespace)
+	result, _, err := c.call(ctx, http.MethodPut, fmt.Sprintf("/v1/kv/%s?cas=%d", key, index), data)
+	if err != nil {
+		return err
+	}
+	if string(bytes.TrimSpace(result)) != "true" {
+		return errors.New("descriptor pointer changed concurrently")
+	}
+	actual, _, err := c.Get(ctx, key)
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(actual, data) {
+		return errors.New("descriptor pointer readback mismatch")
+	}
+	return nil
+}

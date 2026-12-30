@@ -391,18 +391,28 @@ func checkRegistrationTemplate(root string) error {
 		return err
 	}
 	var doc struct {
-		// 各生成插件的配置，拒绝旧的清单生成器。
+		// 各生成插件的配置，仅允许生成同包 Go 文件的清单插件。
 		Plugins []struct {
 			// 本地插件的可执行文件名。
 			Local string `yaml:"local"`
+			// 清单文件需与生成的 Go 服务定义位于同一输出目录。
+			Out string `yaml:"out"`
+			// 其他插件可用列表配置，清单插件按字符串校验包前缀。
+			Opt any `yaml:"opt"`
 		} `yaml:"plugins"`
 	}
 	if err = yaml.Unmarshal(data, &doc); err != nil {
 		return err
 	}
+	seen := false
 	for _, plugin := range doc.Plugins {
 		if plugin.Local == "protoc-gen-gateway-manifest" {
-			return fmt.Errorf("obsolete manifest generator in template")
+			opt, _ := plugin.Opt.(string)
+			prefix, ok := strings.CutPrefix(opt, "paths=source_relative,include_package_prefix=")
+			if seen || plugin.Out != "dep/protobuf/gen" || !ok || !strings.HasSuffix(prefix, ".") || !routing.ValidMethod("/"+prefix+"Service/Method") {
+				return fmt.Errorf("expected a single source-relative Go manifest plugin")
+			}
+			seen = true
 		}
 	}
 	return nil

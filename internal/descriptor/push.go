@@ -55,6 +55,8 @@ type BuildResult struct {
 
 // PushOptions 表示 descriptor push 命令传入的参数。
 type PushOptions struct {
+	// Expected 是发布命令已核验的版本、存储位置和摘要。单独上传时无需预览。
+	Expected *PushResult
 	// Root 是业务服务或 proto 项目根目录。
 	Root string
 	// Version 覆盖 proto 项目中的 proto.version。
@@ -87,6 +89,8 @@ type PushOptions struct {
 
 // PushResult 表示 descriptor push 的解析和上传结果。
 type PushResult struct {
+	// 上传与目标协议预检使用同一存储配置，结果中不保存凭证。
+	source sourceConfig
 	// ProjectType 是项目类型。
 	ProjectType string
 	// Namespace 是 proto 项目 namespace。
@@ -197,6 +201,12 @@ func Push(ctx context.Context, opts PushOptions) (*PushResult, error) {
 	}
 	sum := sha256.Sum256(raw)
 	result := &PushResult{
+		source: sourceConfig{
+			region:    region,
+			profile:   profile,
+			endpoint:  endpoint,
+			pathStyle: forcePathStyle,
+		},
 		ProjectType:  resolved.ProjectType,
 		Namespace:    resolved.Namespace,
 		Version:      resolved.Version,
@@ -210,6 +220,12 @@ func Push(ctx context.Context, opts PushOptions) (*PushResult, error) {
 	}
 	if opts.DryRun {
 		return result, nil
+	}
+	// 对象只允许首次创建。配置或本地文件发生变化时，在发送 PUT 前拒绝占用版本号。
+	if expected := opts.Expected; expected != nil &&
+		(result.VersionedRef != expected.VersionedRef || result.Version != expected.Version ||
+			result.Namespace != expected.Namespace || result.SHA256 != expected.SHA256 || result.source != expected.source) {
+		return nil, fmt.Errorf("descriptor or upload destination changed after verification")
 	}
 	awsCfg, err := loadAWSConfig(ctx, awsConfigInput{
 		Region:          region,
